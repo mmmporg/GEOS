@@ -1,0 +1,20 @@
+# GEOS working rules
+
+1. Every line of assembly, C or C++ serves maximum engine performance.
+2. All code is written in English, identifiers included.
+3. Comments are plain: a multi-line block at the start of each logical step, a short
+   end-of-line comment only on critical lines, explaining why.
+4. One macro, procedure or function performs exactly one precise task.
+5. After the bootstrap, one single function or procedure is written at a time.
+6. For each function: write the unit test in tests/unit_test.sh first, then the code,
+   then test it, then update tests/global_test.sh if needed, then the user runs the
+   global test.
+7. Two scripts at fixed paths: tests/unit_test.sh (grows with each unit) and
+   tests/global_test.sh (stable).
+8. Any temporary file is announced, the user creates it.
+9. No regression: the global test stays green.
+10. Any change of public signature, GDT/IDT, ABI or calling convention is announced
+    before it is applied.
+
+Toolchain: NASM, C/C++ cross compilers targeting x86_64-elf, ld with boot/linker.ld,
+Makefile at the root, ISO through tools/build_iso.sh.

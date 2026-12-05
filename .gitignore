@@ -1,0 +1,12 @@
+# build output, never versioned (AR-05)
+build/
+*.o
+*.elf
+*.iso
+*.log
+
+# editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

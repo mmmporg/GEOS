@@ -1,0 +1,12 @@
+# keep sources LF everywhere, the build scripts run under a POSIX shell
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.asm  text eol=lf
+*.inc  text eol=lf
+*.ld   text eol=lf
+Makefile text eol=lf
+
+*.png  binary
+*.iso  binary
+*.o    binary

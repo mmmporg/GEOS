@@ -1,0 +1,100 @@
+sequenceDiagram
+autonumber
+participant GRUB
+participant BA as BootAsm
+participant KM as KernelMain
+participant GDT as GdtTss
+participant IDT as Idt
+participant PMM as Pmm
+participant VMM as Vmm
+participant ACPI as AcpiParser
+participant LAP as Lapic
+participant SGW as SyscallGateway
+participant ELF as ElfLoader
+participant ENG as Engine
+participant SC as SyscallClient
+participant SCH as Scheduler
+participant NV as NvmeController
+participant GPU as GpuHal
+participant AUD as HdaHal
+participant FP as Fastpath
+
+Note over GRUB,BA: PHASE 1 - BOOT, 32-bit protected mode
+GRUB->>BA: jump to _start with multiboot2 info in EBX
+BA->>BA: cli, cld, mask legacy 8259 PIC
+BA->>BA: check multiboot2 magic
+BA->>BA: build PML4, PDPT, PD with 2 MiB huge pages
+BA->>BA: set PAE, LME, NXE in EFER and CR4
+BA->>BA: enable PG and WP in CR0
+BA->>BA: load 64-bit GDT, far jump to 0x08
+Note right of BA: CS.L is now 1, long mode active
+
+Note over KM,VMM: PHASE 2 - KERNEL INIT, higher-half
+BA->>KM: kernel_entry_asm, call kernel_main(mb2_info)
+KM->>KM: relocate multiboot2 info into kernel memory
+KM->>GDT: load GDT, TSS, set RSP0 and IST1..IST3
+KM->>IDT: install 256 gates, DPL 0, IST for 8 and 2
+KM->>PMM: init frames from multiboot2 memory map
+KM->>VMM: map kernel huge pages, direct map, UC mmio window
+KM->>ACPI: parse RSDP, read MADT entries
+ACPI-->>KM: lapic base, ioapic list, irq overrides
+KM->>LAP: enable SVR, calibrate TSC against PIT
+KM->>SGW: program STAR, LSTAR, FMASK, KERNEL_GS_BASE
+
+Note over KM,ELF: PHASE 3 - ENGINE LOAD AND RING 3 ENTRY
+KM->>ELF: load engine.elf
+ELF->>ELF: check EI_CLASS, e_machine, read .geos.abi note
+alt ABI version mismatch
+    ELF-->>KM: GEO_E_ABI
+    KM->>KM: serial trace then halt
+else ABI matches
+    ELF->>PMM: alloc frames per PT_LOAD
+    ELF->>VMM: map segments with W^X, user stack plus guard
+    ELF-->>KM: entry point, user_rsp
+end
+KM->>BA: enter_ring3_iretq(entry, user_rsp)
+Note right of BA: iretq to CPL 3 with RFLAGS IF set
+
+Note over ENG,FP: PHASE 4 - STEADY FRAME LOOP
+loop every frame, 60 Hz
+    ENG->>SC: SYS_NULL, frame_begin(tsc)
+    SC->>SGW: syscall
+    SGW-->>SC: tsc_delta
+    ENG->>ENG: update world state
+    ENG->>SC: submit job batch
+    SC->>SGW: syscall
+    SGW->>SCH: wake workers, preempt check
+    ENG->>SC: SYS_READ_ASYNC, asset id
+    SC->>SGW: syscall
+    SGW->>NV: submit SQE, write doorbell
+    Note right of NV: one syscall per batch, no per command syscall
+    ENG->>FP: build gpu command batch in SPSC ring
+    ENG->>SC: SYS_GPU_SUBMIT, batch head and tail
+    SC->>SGW: syscall
+    SGW->>GPU: submit batch to ring
+    GPU->>GPU: doorbell, record fence
+    ENG->>ENG: build render graph
+    ENG->>SC: SYS_AUDIO_SUBMIT, pcm batch
+    SC->>SGW: syscall
+    SGW->>AUD: submit stream buffer
+    AUD->>FP: write bdle
+    ENG->>SC: SYS_GPU_SUBMIT, present
+    SC->>SGW: syscall
+    SGW->>GPU: present, wait fence
+end
+
+Note over NV,LAP: ASYNCHRONOUS COMPLETION PATH
+NV-->>IDT: MSI-X interrupt, vector 0x41
+IDT->>IDT: dispatch, mask same vector
+IDT->>LAP: eoi
+IDT->>SCH: push completion to ring queue, wake waiter
+Note right of SCH: handler stays under 10 us, heavy work deferred
+
+Note over BA,ENG: RING 3 INTERRUPT PATH, TSC DEADLINE TIMER
+LAP-->>BA: vector 0x40, hardware interrupt
+BA->>BA: isr stub, push frame, swapgs
+BA->>IDT: common dispatch
+IDT->>SCH: tick, decrement quantum, maybe reschedule
+SCH->>SCH: save context, update cpu_local kernel_rsp
+SCH-->>BA: restore context of next thread
+BA->>BA: sysret or iretq back to CPL 3

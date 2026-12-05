@@ -1,0 +1,302 @@
+classDiagram
+direction LR
+
+namespace ABI_Contract {
+  class SyscallAbi {
+    +uint32 abi_version
+    +GeoStatus call(uint32, args)
+  }
+  class SyscallNumbers {
+    <<enumeration>>
+    SYS_NULL
+    SYS_READ_ASYNC
+    SYS_GPU_SUBMIT
+    SYS_AUDIO_SUBMIT
+    SYS_THREAD_CREATE
+    SYS_YIELD
+    SYS_EXIT
+  }
+  class GeoStatus {
+    +int32 code
+    +bool is_ok()
+  }
+}
+
+namespace Kernel_Core {
+  class KernelMain {
+    +boot()
+    -init_cpu_state()
+    -init_memory()
+    -init_interrupts()
+    -init_syscalls()
+    -launch_engine()
+  }
+  class CpuLocal {
+    +uint64 kernel_rsp
+    +uint64 user_rsp_scratch
+    +CpuLocal* self
+    +uint32 cpu_index
+    +uint32 preempt_count
+    +Thread* current
+    +get() CpuLocal*
+  }
+  class GdtTss {
+    -Tss64 tss
+    +load()
+    +load_tr()
+    +set_kernel_stack(uint64)
+    +set_ist(uint8, uint64)
+  }
+  class Idt {
+    -IdtEntry entries[256]
+    +install_gate(uint8, void*, uint8, uint8)
+  }
+  class IsrDispatch {
+    +dispatch(InterruptFrame*)
+    +panic(InterruptFrame*)
+  }
+  class Lapic {
+    +enable()
+    +eoi()
+    +arm_deadline(uint64)
+  }
+  class IoApic {
+    +route(uint8, uint8)
+  }
+  class SyscallGateway {
+    +init()
+    +handle(SyscallFrame*)
+  }
+  class SyscallTable {
+    +register(uint32, handler)
+    +invoke(uint32, args)
+  }
+}
+
+namespace Kernel_Memory {
+  class Multiboot2Info {
+    +memory_map()
+    +modules()
+    +rsdp()
+  }
+  class Pmm {
+    +alloc_frame()
+    +free_frame()
+    +reserve_range()
+  }
+  class Vmm {
+    -Pml4* root
+    +new_address_space()
+    +map(phys, virt, flags)
+    +map_huge(phys, virt, flags)
+    +map_mmio(phys, virt, bool write_combining)
+    +switch(uint16 asid)
+  }
+  class Uaccess {
+    +copy_from_user(dst, src, len)
+    +copy_to_user(dst, src, len)
+  }
+}
+
+namespace Kernel_Exec {
+  class ElfLoader {
+    +validate(ElfHeader*)
+    +load(Vmm*, ElfHeader*)
+  }
+  class Process {
+    +Vmm* space
+    +Thread* threads
+  }
+  class Thread {
+    +uint64 kernel_stack
+    +uint64 user_stack
+    +uint8 priority
+    +State state
+  }
+}
+
+namespace Kernel_Sched {
+  class Scheduler {
+    +pick_next()
+    +switch_to(Thread*)
+    +yield()
+    +preempt_disable()
+  }
+  class RunQueue {
+    +enqueue(Thread*)
+    +highest_ready()
+  }
+  class RingQueue {
+    +push(item)
+    +try_push(item)
+    +pop()
+  }
+}
+
+namespace Kernel_Drivers {
+  class SerialPort {
+    +init()
+    +write(str)
+    +panic_dump()
+  }
+  class Ps2Controller {
+    +init()
+    +poll_scancode()
+  }
+  class AcpiParser {
+    +parse_rsdp()
+    +madt_entries()
+  }
+  class PciBus {
+    +enumerate()
+    +find(class)
+    +enable_bus_master()
+    +bar(uint8)
+  }
+  class NvmeController {
+    +reset()
+    +enable()
+    +submit(NvmeSqe*)
+    +poll_completion()
+  }
+  class HdaController {
+    +reset()
+    +init_corb_rib()
+    +codec_command()
+  }
+  class HdaStream {
+    +configure()
+    +write(Bdle*)
+    +link()
+  }
+  class HdaHal {
+    +submit(Descriptor*)
+  }
+  class GpuDevice {
+    +enable()
+    +vram_aperture()
+  }
+  class GpuRing {
+    +submit(Command*)
+    +fence()
+    +wait_fence()
+  }
+  class GpuHal {
+    +present(Frame*)
+  }
+}
+
+namespace Fastpath_Pure {
+  class FastpathAudio {
+    +build_pcm_batch()
+    +ring_write()
+  }
+  class FastpathGpu {
+    +build_command_batch()
+  }
+  class FastpathAudioAdapter {
+    +submit_batch(Batch*)
+  }
+  class FastpathGpuAdapter {
+    +submit_batch(Batch*)
+  }
+}
+
+namespace Userland_Engine {
+  class SyscallClient {
+    +call(number, args)
+    +submit_batch()
+    +thread_create()
+  }
+  class GameEngineApp {
+    +init()
+    +run_frame(double)
+    +shutdown()
+  }
+  class TaskJobGraph {
+    +add_job(Job)
+    +execute()
+    +wait()
+  }
+  class RenderGraphPipeline {
+    +build()
+    +submit()
+    +present()
+  }
+  class AssetStreamManager {
+    +open_pack(str)
+    +request(uint32)
+    +poll()
+    +map_readonly(uint32)
+  }
+  class GeosRt {
+    +alloc_pool(size)
+    +memcpy()
+    +operator_new()
+  }
+}
+
+KernelMain ..> GdtTss : loads
+KernelMain ..> Idt : installs
+KernelMain ..> Pmm : initializes
+KernelMain ..> Vmm : initializes
+KernelMain ..> AcpiParser : discovers
+KernelMain ..> Lapic : enables
+KernelMain ..> IoApic : routes
+KernelMain ..> SyscallGateway : programs
+KernelMain ..> ElfLoader : launches
+KernelMain ..> SerialPort : traces
+
+SyscallGateway *-- SyscallTable : owns
+SyscallTable ..> Scheduler : yield
+SyscallTable ..> NvmeController : async reads
+SyscallTable ..> GpuHal : submit
+
+CpuLocal "1" o-- "1" Thread : current
+Idt *-- "256" IsrDispatch : dispatches to
+IsrDispatch ..> Lapic : ack
+IsrDispatch ..> Scheduler : preempts
+Scheduler *-- RunQueue : per cpu
+Scheduler ..> Thread : switches
+Scheduler ..> CpuLocal : updates kernel_rsp
+RunQueue *-- "N" Thread : holds
+
+Vmm ..> Pmm : allocates frames
+Vmm ..> Multiboot2Info : reads map
+ElfLoader ..> Vmm : maps PT_LOAD
+ElfLoader ..> Uaccess : copies segments
+Process *-- "N" Thread : owns
+Process *-- "1" Vmm : owns
+
+AcpiParser ..> Lapic : madt
+PciBus ..> AcpiParser : mcfg
+NvmeController ..> PciBus : bars
+HdaController *-- HdaStream : owns
+HdaController ..> PciBus : bars
+HdaStream ..> HdaHal : delegates
+HdaHal ..> FastpathAudioAdapter : binds
+FastpathAudioAdapter ..> FastpathAudio : uses core
+GpuDevice ..> PciBus : bars
+GpuHal *-- GpuRing : drives
+GpuHal ..> FastpathGpuAdapter : binds
+FastpathGpuAdapter ..> FastpathGpu : uses core
+
+RingQueue ..> IsrDispatch : completion channel
+
+GameEngineApp *-- TaskJobGraph : owns
+GameEngineApp *-- RenderGraphPipeline : owns
+GameEngineApp *-- AssetStreamManager : owns
+GameEngineApp ..> GeosRt : allocates through
+GameEngineApp ..> SyscallClient : frame_begin
+TaskJobGraph ..> SyscallClient : workers
+RenderGraphPipeline *-- FastpathGpu : builds batch
+RenderGraphPipeline ..> SyscallClient : one submit per frame
+AssetStreamManager ..> SyscallClient : read_async
+SyscallClient ..> SyscallAbi : implements contract
+SyscallAbi <.. GeoStatus : returns
+SyscallAbi ..> SyscallNumbers : identifies
+
+note for CpuLocal "PC-13 : kernel_rsp must be rewritten at every context switch, otherwise two threads share one kernel stack"
+note for SyscallAbi "AR-08 / PC-11 : the only types shared between kernel and engine, size-checked by tests/abi_check.c"
+note for FastpathGpu "AR-06 : pure code, no MMIO, no kernel include, compilable freestanding"
+note for RenderGraphPipeline "EP-09 : command batch deposited in the SPSC ring, one syscall per batch"
