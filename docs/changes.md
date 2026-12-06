@@ -28,6 +28,23 @@ Contract notes:
 - `EAX` is compared before `AL` is used to write the PIC mask words, otherwise the
   magic would be destroyed by the mask value.
 
+## F-002 - `enable_sse`
+
+- `boot/asm/boot.asm` - new procedure `enable_sse`, called from `_start` once the
+  stack is owned and before the deliberate halt. Clears `CR0.EM`, sets `CR0.MP` and
+  `CR0.NE`, then sets `CR4.OSFXSR` and `CR4.OSXMMEXCPT`.
+- `tests/unit_test.sh` - `unit_f002` drives the QEMU monitor on stdin, waits for the
+  halt, then reads `CR0` and `CR4` with `info registers`. No guest-side debug code:
+  the check observes the real CPU state, not a copy the kernel could fake.
+
+Contract notes:
+
+- `enable_sse` runs in 32-bit protected mode only; in Long Mode the bits are already
+  set, so the procedure is never called twice.
+- The first run of `unit_f002` failed on a test bug, not on the code: a POSIX shell
+  rejects a hexadecimal literal after `-eq`, so the masks are now compared as
+  decimals. Observed values were already correct, `CR0=0x33` and `CR4=0x600`.
+
 ## Build: cross toolchain and W^X segments
 
 - `tools/build_cross_toolchain.sh` - builds `x86_64-elf` binutils 2.42 and gcc 14.2.0
