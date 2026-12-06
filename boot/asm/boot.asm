@@ -49,11 +49,15 @@ _start:
     mov esp, boot_stack_top
     mov ebp, esp
 
-    ; keep the information block address in EDI for the next unit, F-002 enable_sse
+    ; keep the information block address in EDI for the next unit, F-003 build_page_tables
     mov edi, ebx
 
+    ; FPU and SSE must be usable before any generated code can use them, MMX and SSE
+    ; instructions are legal from here and faults stay precise
+    call enable_sse
+
 .entry_done:
-    ; deliberate halt: F-001 stops here, every later initialisation is out of its contract
+    ; deliberate halt: every later initialisation belongs to its own unit
     hlt
     jmp .entry_done
 
@@ -61,5 +65,24 @@ _start:
     ; unknown entry state, a fault is the only honest signal, a silent halt would lie
     xor eax, eax
     jmp eax
+
+; F-002 enable_sse
+; Turns the FPU on for real and opens the SSE exception path to the kernel, so that a
+; bad SSE access raises #XM instead of being silently ignored or emulated.
+; Called once, from 32-bit protected mode, before Long Mode.
+enable_sse:
+    ; clear EM, set MP and NE: no FPU emulation, a real FPU, numeric errors reported
+    ; by exception and not by the legacy FERR pin
+    mov eax, cr0
+    and eax, ~(1 << 2)
+    or  eax, (1 << 1) | (1 << 5)
+    mov cr0, eax
+
+    ; OSFXSR tells the CPU the kernel saves FPU and XMM state itself, OSXMMEXCPT
+    ; makes unmasked SSE faults reach the IDT, both are required before any SSE use
+    mov eax, cr4
+    or  eax, (1 << 9) | (1 << 10)
+    mov cr4, eax
+    ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

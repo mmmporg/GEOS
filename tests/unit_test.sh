@@ -71,9 +71,60 @@ unit_f001() {
     fi
 }
 
+# F-002 enable_sse
+# test_f002_cr0: EM is clear, MP and NE are set, the FPU is real and faults are precise
+# test_f002_cr4: OSFXSR and OSXMMEXCPT are set before any SSE instruction runs
+# Both values are read from the QEMU monitor while the machine sits in the F-001 halt,
+# so the check observes the real CPU state and not a copy written by the kernel.
+unit_f002() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-002 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local out="$BUILD/qemu_f002_regs.log"
+    rm -f "$out"
+
+    # feed the monitor on stdin: let the machine reach the deliberate halt, dump the
+    # control registers, then quit, no guest-side debug code involved
+    ( sleep 8
+      printf 'info registers\n'
+      sleep 1
+      printf 'quit\n'
+    ) | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    local cr0 cr4
+    cr0=$(grep -oE 'CR0=[0-9a-fA-F]+' "$out" | head -1 | cut -d= -f2)
+    cr4=$(grep -oE 'CR4=[0-9a-fA-F]+' "$out" | head -1 | cut -d= -f2)
+
+    if [ -z "$cr0" ] || [ -z "$cr4" ]; then
+        fail "F-002 control registers not readable from the QEMU monitor"
+        return
+    fi
+
+    # mask 0x26 isolates EM (0x4), MP (0x2) and NE (0x20), expected 0x22
+    if [ $((0x$cr0 & 0x26)) -eq 0x22 ]; then
+        pass "F-002 CR0 EM clear, MP and NE set (CR0=0x$cr0)"
+    else
+        fail "F-002 CR0 wrong: expected EM=0 MP=1 NE=1, got 0x$cr0"
+    fi
+
+    if [ $((0x$cr4 & 0x600)) -eq 0x600 ]; then
+        pass "F-002 CR4 OSFXSR and OSXMMEXCPT set (CR4=0x$cr4)"
+    else
+        fail "F-002 CR4 wrong: expected OSFXSR=1 OSXMMEXCPT=1, got 0x$cr4"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
-    all) unit_f001 ;;
+    F-002|f002) unit_f002 ;;
+    all) unit_f001; unit_f002 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
