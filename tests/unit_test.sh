@@ -107,14 +107,18 @@ unit_f002() {
         return
     fi
 
-    # mask 0x26 isolates EM (0x4), MP (0x2) and NE (0x20), expected 0x22
-    if [ $((0x$cr0 & 0x26)) -eq 0x22 ]; then
+    # compared as decimals, a POSIX shell rejects a hexadecimal literal after -eq
+    local cr0_bits cr4_bits
+    cr0_bits=$((0x$cr0 & 38))   # EM 0x04, MP 0x02, NE 0x20
+    cr4_bits=$((0x$cr4 & 1536)) # OSFXSR 0x200, OSXMMEXCPT 0x400
+
+    if [ "$cr0_bits" -eq 34 ]; then
         pass "F-002 CR0 EM clear, MP and NE set (CR0=0x$cr0)"
     else
         fail "F-002 CR0 wrong: expected EM=0 MP=1 NE=1, got 0x$cr0"
     fi
 
-    if [ $((0x$cr4 & 0x600)) -eq 0x600 ]; then
+    if [ "$cr4_bits" -eq 1536 ]; then
         pass "F-002 CR4 OSFXSR and OSXMMEXCPT set (CR4=0x$cr4)"
     else
         fail "F-002 CR4 wrong: expected OSFXSR=1 OSXMMEXCPT=1, got 0x$cr4"
