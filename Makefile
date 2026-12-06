@@ -1,22 +1,70 @@
-NASM ?= nasm
-LD   ?= ld
+# GEOS build entry point.
+# The kernel and the engine are freestanding code for x86_64-elf, they are never
+# built or linked with host tools: CROSS carries the cross toolchain prefix.
+# Passing CROSS= falls back to host tools, allowed only on an x86_64 Linux host
+# for a quick smoke build, never for a release image.
+
+CROSS ?= x86_64-elf-
+
+NASM    := nasm
+LD      := $(CROSS)ld
+CC      := $(CROSS)gcc
+CXX     := $(CROSS)g++
+OBJCOPY := $(CROSS)objcopy
+
 BUILD := build
 
+# header search paths, abi/ is the only directory shared by kernel and engine
+INCLUDES := -Iabi -Ikernel/include -Ilib/geosrt/include
+
+# kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
+CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+            -mno-red-zone -mcmodel=kernel -Wall -Wextra -Werror $(INCLUDES)
+CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
+            -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
+            -mno-red-zone -mcmodel=kernel -Wall -Wextra -Werror $(INCLUDES)
+ASFLAGS  := -f elf64 -g -F dwarf
+LDFLAGS  := -n -T boot/linker.ld
+
+# recursive wildcard, module trees are read as they are, no list to maintain
+rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
+
 ASM_SOURCES := $(wildcard boot/asm/*.asm)
-ASM_OBJECTS := $(patsubst boot/asm/%.asm,$(BUILD)/%.o,$(ASM_SOURCES))
+C_SOURCES   := $(call rwildcard,kernel,*.c)
+CXX_SOURCES := $(call rwildcard,userland lib,*.cpp)
+
+ASM_OBJECTS := $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SOURCES))
+C_OBJECTS   := $(patsubst %.c,$(BUILD)/%.o,$(C_SOURCES))
+CXX_OBJECTS := $(patsubst %.cpp,$(BUILD)/%.o,$(CXX_SOURCES))
+OBJECTS     := $(ASM_OBJECTS) $(C_OBJECTS) $(CXX_OBJECTS)
 
 .PHONY: all iso check clean
 
 all: $(BUILD)/geos.elf
 
+# fail loudly instead of silently building with host tools when the cross
+# toolchain is absent, a host libc leak in a kernel image is not debuggable
+ifeq ($(shell command -v $(LD) >/dev/null 2>&1 && echo found),)
+$(error $(LD) not found: install an x86_64-elf toolchain, or pass CROSS= to build with host tools)
+endif
+
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/%.o: boot/asm/%.asm | $(BUILD)
-	$(NASM) -f elf64 -g -F dwarf $< -o $@
+$(BUILD)/%.o: %.asm | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(NASM) $(ASFLAGS) $< -o $@
 
-$(BUILD)/geos.elf: $(ASM_OBJECTS) boot/linker.ld | $(BUILD)
-	$(LD) -n -T boot/linker.ld -o $@ $(ASM_OBJECTS)
+$(BUILD)/%.o: %.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: %.cpp | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/geos.elf: $(OBJECTS) boot/linker.ld | $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 
 iso: $(BUILD)/geos.elf
 	sh tools/build_iso.sh
@@ -26,3 +74,4 @@ check: all
 
 clean:
 	rm -rf $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.iso $(BUILD)/iso $(BUILD)/*.log
+	find $(BUILD) -mindepth 1 -type d -not -name iso -exec rm -rf {} + 2>/dev/null || true
