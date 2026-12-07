@@ -30,6 +30,7 @@ boot_stack_top:
 
 section .text
 bits 32
+extern build_page_tables
 global _start
 _start:
     ; close the interrupt gate and fix the string direction before any memory access
