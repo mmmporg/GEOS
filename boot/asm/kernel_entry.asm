@@ -1,0 +1,59 @@
+; GEOS kernel entry.
+; F-006 kernel_entry_asm, the last assembly step before C takes over.
+; Contract: RDI carries the multiboot2 information block, the stack becomes the
+; kernel stack, kernel_main is called and never returns.
+
+%include "boot/asm/gdt_selectors.inc"
+%include "boot/asm/mem.inc"
+
+; one page is enough for the boot path, threads get their own stacks later
+KERNEL_STACK_SIZE equ 16384
+
+global kernel_entry
+global kernel_stack_bottom
+global kernel_stack_top
+
+extern kernel_main
+extern load_gdt
+extern boot_gdt_descriptor
+
+section .text
+kernel_entry:
+    ; reached by long_mode_entry already in the higher half, RDI holds the
+    ; physical address of the multiboot2 block, nothing may be pushed yet
+
+    ; the block address survives the descriptor table reload, load_gdt takes its
+    ; argument in RDI and only clobbers RAX apart from the segment registers
+    mov rbx, rdi
+
+    ; the boot loader stack is abandoned for the kernel stack of the image, its
+    ; alias keeps the pointer canonical, the alignment is the SysV one
+    mov rax, kernel_stack_top
+    mov rcx, KERNEL_VIRT_BASE
+    add rax, rcx
+    mov rsp, rax
+    and rsp, -16
+    xor rbp, rbp
+
+    ; the table loaded in 32-bit mode with a physical base is reloaded through
+    ; its higher half alias, which revalidates every descriptor in use
+    lea rdi, [rel boot_gdt_descriptor]
+    call load_gdt
+
+    mov rdi, rbx
+    call kernel_main
+
+.hang:
+    ; kernel_main returns a status, the boot path only gets here if the
+    ; orchestration of F-014 is not in place yet, a silent future is a bug
+    cli
+    hlt
+    jmp .hang
+
+section .bss
+align 16
+kernel_stack_bottom:
+    resb KERNEL_STACK_SIZE
+kernel_stack_top:
+
+section .note.GNU-stack noalloc noexec nowrite progbits

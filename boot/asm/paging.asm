@@ -127,6 +127,7 @@ extern boot_stack_top
 extern boot_gdt_pointer32
 extern boot_gdt_descriptor
 extern load_gdt
+extern kernel_entry
 global enable_long_mode
 enable_long_mode:
     ; PAE must be on before CR3 is allowed to hold a PML4 physical address
@@ -178,27 +179,9 @@ long_mode_entry:
     mov rbp, rsp
 
     ; and the code itself moves to the alias, the identity map served its purpose
+    ; kernel_entry belongs to F-006 and owns the kernel stack from here on
     mov rax, kernel_entry
     add rax, rcx
     jmp rax
-
-global kernel_entry
-kernel_entry:
-    ; the multiboot2 information block address was left in EDI by _start, the
-    ; explicit 32-bit write zeroes the upper half of the register
-    mov edi, edi
-
-    ; the bootstrap load in enable_long_mode used the physical address of the
-    ; table, F-005 reloads it through its higher half alias and revalidates every
-    ; segment register while doing so
-    mov rbx, rdi
-    lea rdi, [rel boot_gdt_descriptor]
-    call load_gdt
-    mov rdi, rbx
-
-.hold:
-    ; deliberate halt, the first C unit takes over from here in F-006
-    hlt
-    jmp .hold
 
 section .note.GNU-stack noalloc noexec nowrite progbits

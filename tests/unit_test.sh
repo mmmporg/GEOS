@@ -404,13 +404,129 @@ unit_f005() {
     fi
 }
 
+# F-006 kernel_entry_asm
+# test_f006_stack: RSP sits at the top of the kernel stack, in the higher half,
+#   which means the entry switched away from the boot loader stack
+# test_f006_handover: the C function received the multiboot2 block, the pointer
+#   kept by kernel_main is non zero and the block behind it starts with a
+#   plausible total_size and a zero reserved word
+# test_f006_returns: the machine is halted after the call, so kernel_main returned
+#   to the entry instead of jumping somewhere undefined
+unit_f006() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-006 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local top sym_info info_addr
+    top=$(readelf -sW "$ELF" | awk '$8 == "kernel_stack_top" { print $2; exit }')
+    sym_info=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_info" { print $2; exit }')
+    if [ -z "$top" ] || [ -z "$sym_info" ]; then
+        fail "F-006 kernel_stack_top or kernel_boot_info absent from the image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f006.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$sym_info))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local rsp cs hlt
+    rsp=$(grep -m 1 'RIP=' "$out.clean" | sed 's/.*RSP=//; s/ .*//')
+    hlt=$(grep -m 1 'RIP=' "$out.clean" | sed 's/.*HLT=//; s/ .*//')
+    cs=$(grep -m 1 '^CS *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
+
+    if [ -z "$rsp" ]; then
+        fail "F-006 register dump unreadable"
+        return
+    fi
+
+    # six low hex digits are enough to place a 16 KiB stack without 64-bit
+    # arithmetic, and the high half prefix proves the alias is canonical
+    local top6 rsp6 delta
+    top6=$(printf '%s' "$top" | sed 's/.*\(......\)$/\1/')
+    rsp6=$(printf '%s' "$rsp" | sed 's/.*\(......\)$/\1/')
+    delta=$((0x$top6 - 0x$rsp6))
+
+    case "$rsp" in
+        ffffffff*) rsp_high=1 ;;
+        *) rsp_high=0 ;;
+    esac
+
+    if [ "$rsp_high" -eq 1 ] && [ "$delta" -ge 0 ] && [ "$delta" -le 16 ]; then
+        pass "F-006 RSP=0x$rsp at the top of the kernel stack, higher half"
+    else
+        fail "F-006 stack pointer wrong: RSP=0x$rsp, top 0x$top"
+    fi
+
+    # the pointer the C function stored must point at a real multiboot2 block:
+    # total_size plausible, reserved word zero
+    info_addr=$(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | head -n 1)
+    if [ -z "$info_addr" ]; then
+        fail "F-006 kernel_boot_info not readable"
+    elif [ "$info_addr" = "0000000000000000" ]; then
+        fail "F-006 kernel_main was not reached, kernel_boot_info is null"
+    else
+        local low head
+        low=$(printf '%s' "$info_addr" | sed 's/.*\(........\)$/\1/')
+        head="$BUILD/qemu_f006_mb2.log"
+
+        {
+            sleep 8
+            printf 'xp /2xw 0x%s\n' "$low"
+            sleep 1
+            printf 'quit\n'
+        } | timeout 20 "$QEMU" \
+            -machine q35 -m 512M -cdrom "$ISO" -boot d \
+            -display none -monitor stdio -serial none -no-reboot \
+            > "$head" 2>&1
+
+        tr -d '\r' < "$head" > "$head.clean"
+        set -- $(awk '/^[0-9a-f]+: / { for (i = 2; i <= NF; i++) { v = $i; sub(/\r$/, "", v); sub(/^0x/, "", v); print v } }' "$head.clean" | head -n 2)
+
+        local size_part reserved total
+        if [ $# -lt 2 ]; then
+            fail "F-006 multiboot2 block unreadable at 0x$low"
+        else
+            total=$((0x$1))
+            reserved=$((0x$2))
+            if [ "$reserved" -eq 0 ] && [ "$total" -ge 16 ] && [ "$total" -le 65536 ]; then
+                pass "F-006 kernel_main received block 0x$info_addr, total_size $total, reserved 0"
+            else
+                fail "F-006 block 0x$info_addr does not look like multiboot2: size 0x$1 reserved 0x$2"
+            fi
+        fi
+    fi
+
+    if [ "$hlt" = "1" ] && [ "$cs" = "0008" ]; then
+        pass "F-006 halted in 64-bit code after the call, kernel_main returned cleanly"
+    else
+        fail "F-006 unexpected state: HLT=$hlt CS=$cs"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
     F-003|f003) unit_f003 ;;
     F-004|f004) unit_f004 ;;
     F-005|f005) unit_f005 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005 ;;
+    F-006|f006) unit_f006 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
