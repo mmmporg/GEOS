@@ -2,6 +2,9 @@
 ; F-003 build_page_tables, four level tables built by hand before Long Mode is on.
 ; Every table lives in .bss and is 4 KiB aligned, nothing is allocated here.
 
+%include "boot/asm/gdt_selectors.inc"
+%include "boot/asm/mem.inc"
+
 PAGE_PRESENT equ 1 << 0
 PAGE_RW      equ 1 << 1
 PAGE_PS      equ 1 << 7
@@ -109,9 +112,8 @@ build_page_tables:
 ; code in the higher half. Does not return: the entry point of the kernel is the
 ; end of this unit.
 
-KERNEL_VIRT_BASE equ 0xFFFFFFFF80000000
-GDT_CODE64       equ 0x08
-GDT_DATA64       equ 0x10
+; the descriptor table itself belongs to F-005, gdt.asm, and is shared by both
+
 MSR_EFER         equ 0xC0000080
 EFER_LME         equ 1 << 8
 EFER_NXE         equ 1 << 11
@@ -119,21 +121,12 @@ CR4_PAE          equ 1 << 5
 CR0_WP           equ 1 << 16
 CR0_PG           equ 1 << 31
 
-section .rodata
-align 8
-global gdt64
-gdt64:
-    dq 0x0000000000000000                       ; null descriptor, required by the CPU
-    dq 0x00AF9A000000FFFF                       ; ring 0 code, long mode, limit ignored
-    dq 0x00CF92000000FFFF                       ; ring 0 data, writable
-gdt64_end:
-gdt64_pointer:
-    dw gdt64_end - gdt64 - 1
-    dd gdt64
-
 section .text
 bits 32
 extern boot_stack_top
+extern boot_gdt_pointer32
+extern boot_gdt_descriptor
+extern load_gdt
 global enable_long_mode
 enable_long_mode:
     ; PAE must be on before CR3 is allowed to hold a PML4 physical address
@@ -157,19 +150,19 @@ enable_long_mode:
     or  eax, CR0_PG | CR0_WP
     mov cr0, eax
 
-    lgdt [gdt64_pointer]
+    lgdt [boot_gdt_pointer32]
 
     ; a far jump made in 32-bit mode carries a 32-bit offset, so the target is
     ; the low address of the entry point; the higher half is reached afterwards,
     ; once RIP is wide enough to hold it
-    jmp GDT_CODE64:long_mode_entry
+    jmp KERNEL_CS:long_mode_entry
 
 ; from here the assembler emits 64-bit encodings, the far jump above selected a
 ; long mode code segment, which is the only way in
 bits 64
 long_mode_entry:
     ; flat data segments, otherwise every string and stack access uses a stale base
-    mov ax, GDT_DATA64
+    mov ax, KERNEL_DS
     mov ds, ax
     mov es, ax
     mov fs, ax
@@ -195,8 +188,16 @@ kernel_entry:
     ; explicit 32-bit write zeroes the upper half of the register
     mov edi, edi
 
+    ; the bootstrap load in enable_long_mode used the physical address of the
+    ; table, F-005 reloads it through its higher half alias and revalidates every
+    ; segment register while doing so
+    mov rbx, rdi
+    lea rdi, [rel boot_gdt_descriptor]
+    call load_gdt
+    mov rdi, rbx
+
 .hold:
-    ; deliberate halt, the first C unit takes over from here in F-005
+    ; deliberate halt, the first C unit takes over from here in F-006
     hlt
     jmp .hold
 

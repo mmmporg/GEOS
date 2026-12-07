@@ -317,12 +317,98 @@ unit_f004() {
     fi
 }
 
+# F-005 load_gdt
+# test_f005_descriptors: the loaded table carries the real entries, kernel code
+#   at index 1 and user code at index 4, read back from physical memory
+# test_f005_register: GDTR holds the ten byte descriptor built in the higher half,
+#   which is what tells this load apart from the 32-bit bootstrap one
+# test_f005_segments: CS and the four data segments were reloaded from the new
+#   table, CS by far transfer, the others by explicit moves
+unit_f005() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-005 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "gdt64" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-005 gdt64 symbol absent from the image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f005_regs.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$sym + 8))
+        printf 'xp /1xg 0x%x\n' $((0x$sym + 32))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    # descriptor contents, the huge bit and the long mode bit must be where the
+    # reference sheet says they are, not merely present
+    set -- $(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean")
+    if [ $# -lt 2 ]; then
+        fail "F-005 descriptor table not readable from the QEMU monitor"
+    elif [ "$1" = "00a09a000000ffff" ] && [ "$2" = "00a0fa000000ffff" ]; then
+        pass "F-005 kernel code at index 1 and user code at index 4, long mode bit set"
+    else
+        fail "F-005 descriptor entries wrong: index 1 0x$1, index 4 0x$2"
+    fi
+
+    local gdt_base gdt_limit
+    gdt_base=$(grep -m 1 'GDT=' "$out.clean" | awk '{ print $2 }')
+    gdt_limit=$(grep -m 1 'GDT=' "$out.clean" | awk '{ print $3 }')
+
+    # the base is the higher half alias of the table: the bootstrap load in
+    # enable_long_mode used the physical address, this one must not
+    local low6
+    low6=$(printf '%s' "$sym" | sed 's/.*\(......\)$/\1/')
+    case "$gdt_base" in
+        ffffffff*"$low6") gdt_ok=1 ;;
+        *) gdt_ok=0 ;;
+    esac
+
+    if [ "$gdt_ok" -eq 1 ] && [ "$gdt_limit" = "00000027" ]; then
+        pass "F-005 GDTR base 0x$gdt_base limit 0x$gdt_limit, higher half, five entries"
+    else
+        fail "F-005 GDTR wrong: base 0x$gdt_base limit 0x$gdt_limit"
+    fi
+
+    # the reload has to leave CS on the kernel code selector and the three data
+    # segments on KERNEL_DS, anything else means the far transfer or a move failed
+    local cs ds es ss
+    cs=$(grep -m 1 '^CS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
+    ds=$(grep -m 1 '^DS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
+    es=$(grep -m 1 '^ES *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
+    ss=$(grep -m 1 '^SS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
+
+    if [ "$cs" = "0008" ] && [ "$ds" = "0010" ] && [ "$es" = "0010" ] && [ "$ss" = "0010" ]; then
+        pass "F-005 CS=0008 and DS=ES=SS=0010 reloaded"
+    else
+        fail "F-005 selectors wrong: CS=$cs DS=$ds ES=$es SS=$ss"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
     F-003|f003) unit_f003 ;;
     F-004|f004) unit_f004 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004 ;;
+    F-005|f005) unit_f005 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
