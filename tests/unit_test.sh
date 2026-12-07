@@ -389,11 +389,13 @@ unit_f005() {
 
     # the reload has to leave CS on the kernel code selector and the three data
     # segments on KERNEL_DS, anything else means the far transfer or a move failed
+    # the selector is the second field, written "=0008"; splitting on "=" would cut
+    # at the DPL= token that ends the same line
     local cs ds es ss
-    cs=$(grep -m 1 '^CS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
-    ds=$(grep -m 1 '^DS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
-    es=$(grep -m 1 '^ES *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
-    ss=$(grep -m 1 '^SS *=' "$out.clean" | sed 's/.*= *//; s/ .*//')
+    cs=$(grep -m 1 '^CS *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
+    ds=$(grep -m 1 '^DS *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
+    es=$(grep -m 1 '^ES *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
+    ss=$(grep -m 1 '^SS *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
 
     if [ "$cs" = "0008" ] && [ "$ds" = "0010" ] && [ "$es" = "0010" ] && [ "$ss" = "0010" ]; then
         pass "F-005 CS=0008 and DS=ES=SS=0010 reloaded"
