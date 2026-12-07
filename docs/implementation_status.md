@@ -10,6 +10,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-002 | `enable_sse` | `boot/asm/boot.asm` | `tests/unit_test.sh F-002` | green |
 | F-003 | `build_page_tables` | `boot/asm/paging.asm` | `tests/unit_test.sh F-003` | green |
 | F-004 | `enable_long_mode` | `boot/asm/paging.asm` | `tests/unit_test.sh F-004` | green |
+| F-005 | `load_gdt` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-005` | green |
+| F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | not written | pending |
 
 ## Working environment
 
@@ -40,13 +42,17 @@ Reference build machine, image built with the cross toolchain and no fallback:
   present, writable, non huge pointer to its own directory, and entry 511 of a
   directory maps physical `0x3fe00000` with the huge bit; F-004 green, `CR0`
   reports paging and write protect, `CR4` reports PAE, `CS` is `0008` with the
-  long mode bit and `RIP` sits at `0xffffffff8010115b` in the higher half.
+  long mode bit and `RIP` sits at `0xffffffff8010118d` in the higher half;
+  F-005 green, descriptor 1 reads `00a09a000000ffff` and descriptor 4
+  `00a0fa000000ffff` straight out of physical memory, `GDTR` holds base
+  `0xffffffff80102000` with limit `0x27`, and `CS`/`DS`/`ES`/`SS` read
+  `0008`/`0010`/`0010`/`0010` after the reload.
 
 F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-005 and beyond, nothing written.
+Not yet verified: F-006 and beyond, nothing written.
 
 ## Notes on F-003
 

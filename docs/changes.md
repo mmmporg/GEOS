@@ -136,3 +136,40 @@ Contract notes:
   entry still has it clear, so nothing is non executable yet.
 - The identity map is still alive. Dropping it, and linking the image high with a
   VMA/LMA split, belong to a later unit.
+
+## F-005 - `load_gdt`
+
+- `boot/asm/gdt_selectors.inc` - new file, the only place the selectors exist:
+  `KERNEL_CS` 0x08, `KERNEL_DS` 0x10, `USER_DS` 0x18, `USER_CS` 0x20, `TSS_SEL`
+  0x28, `RPL_USER` 3. `USER_DS` stays before `USER_CS`, sysret and iretq depend
+  on that order.
+- `boot/asm/mem.inc` - new file, `KERNEL_VIRT_BASE`, the base of the kernel
+  window, shared by `paging.asm` and `gdt.asm` instead of being repeated.
+- `boot/asm/gdt.asm` - new unit. The table itself in `.rodata`, five descriptors:
+  null, kernel code (access 0x9a, granularity 0x20, L=1), kernel data (0x92),
+  user data (0xf2), user code (0xfa, L=1). Indices 5 and 6 stay empty until F-008.
+  Two pointers: a 6 byte one for the 32-bit `lgdt` of `enable_long_mode`, a 10
+  byte `gdtr_t` one whose base is the higher half alias, used from 64-bit code.
+  `load_gdt(gdtr_t*)` takes `RDI`, does `lgdt`, reloads `CS` with `retfq` and the
+  four data segments with explicit moves.
+- `boot/asm/paging.asm` - the bootstrap descriptor table moves to `gdt.asm` and
+  is now shared, `lgdt [boot_gdt_pointer32]` and `jmp KERNEL_CS:…` replace the
+  local copies. `kernel_entry` calls `load_gdt` with the higher half descriptor
+  before halting, keeping the multiboot2 block address in `RBX` across the call.
+- `tests/unit_test.sh` - `unit_f005`. Reads descriptors 1 and 4 back from
+  physical memory, checks `GDTR` base is in the higher half with limit `0x27`,
+  and checks `CS`/`DS`/`ES`/`SS` after the reload.
+
+Contract notes:
+
+- `load_gdt` touches only `RAX` and the segment registers, so the caller keeps
+  its argument registers. The far return is what revalidates the descriptor just
+  loaded: a malformed table faults at the reload, not later on a random access.
+- Reloading through the higher half alias, and not the physical address, is the
+  observable difference from the bootstrap load, and the test asserts exactly
+  that.
+- The GDT lives in `.rodata`, which now has content: the read only segment is no
+  longer a zero sized placeholder.
+- One test bug, in the test only: the selector was extracted by splitting on
+  "=", which also matched the `DPL=0` token at the end of the same line and
+  returned `0` for every register. The second field is now read directly.
