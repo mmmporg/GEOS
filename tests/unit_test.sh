@@ -193,7 +193,9 @@ unit_f003() {
         -display none -monitor stdio -serial none -no-reboot \
         > "$out" 2>&1
 
-    set -- $(awk '/^[0-9a-f]+: / { print substr($NF, 3) }' "$out")
+    # the monitor writes through a tty, every line carries a carriage return that
+    # would end up inside the numbers and break the arithmetic
+    set -- $(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out")
     if [ $# -lt 11 ]; then
         fail "F-003 page tables not readable from the QEMU monitor"
         return
