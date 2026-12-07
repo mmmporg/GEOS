@@ -98,4 +98,100 @@ build_page_tables:
     mov [boot_pdpt_kernel], eax
     ret
 
+; F-004 enable_long_mode
+; Turns paging on with the tables of F-003, arms Long Mode and lands in 64-bit
+; code in the higher half. Does not return: the entry point of the kernel is the
+; end of this unit.
+
+KERNEL_VIRT_BASE equ 0xFFFFFFFF80000000
+GDT_CODE64       equ 0x08
+GDT_DATA64       equ 0x10
+MSR_EFER         equ 0xC0000080
+EFER_LME         equ 1 << 8
+EFER_NXE         equ 1 << 11
+CR4_PAE          equ 1 << 5
+CR0_WP           equ 1 << 16
+CR0_PG           equ 1 << 31
+
+section .rodata
+align 8
+global gdt64
+gdt64:
+    dq 0x0000000000000000                       ; null descriptor, required by the CPU
+    dq 0x00AF9A000000FFFF                       ; ring 0 code, long mode, limit ignored
+    dq 0x00CF92000000FFFF                       ; ring 0 data, writable
+gdt64_end:
+gdt64_pointer:
+    dw gdt64_end - gdt64 - 1
+    dd gdt64
+
+section .text
+bits 32
+extern boot_stack_top
+global enable_long_mode
+enable_long_mode:
+    ; PAE must be on before CR3 is allowed to hold a PML4 physical address
+    mov eax, cr4
+    or  eax, CR4_PAE
+    mov cr4, eax
+
+    ; the four level walk starts here, tables built and aligned by F-003
+    mov eax, boot_pml4
+    mov cr3, eax
+
+    ; LME arms Long Mode, NXE lets the tables carry a no execute bit later on
+    mov ecx, MSR_EFER
+    rdmsr
+    or  eax, EFER_LME | EFER_NXE
+    wrmsr
+
+    ; paging on plus write protect, the identity map of F-003 keeps this code
+    ; reachable for the few instructions that follow
+    mov eax, cr0
+    or  eax, CR0_PG | CR0_WP
+    mov cr0, eax
+
+    lgdt [gdt64_pointer]
+
+    ; a far jump made in 32-bit mode carries a 32-bit offset, so the target is
+    ; the low address of the entry point; the higher half is reached afterwards,
+    ; once RIP is wide enough to hold it
+    jmp GDT_CODE64:long_mode_entry
+
+; from here the assembler emits 64-bit encodings, the far jump above selected a
+; long mode code segment, which is the only way in
+bits 64
+long_mode_entry:
+    ; flat data segments, otherwise every string and stack access uses a stale base
+    mov ax, GDT_DATA64
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    ; the boot stack reached through its higher half alias, physical plus the
+    ; kernel window base, so the stack pointer is canonical from now on
+    mov rax, boot_stack_top
+    mov rcx, KERNEL_VIRT_BASE
+    add rax, rcx
+    mov rsp, rax
+    mov rbp, rsp
+
+    ; and the code itself moves to the alias, the identity map served its purpose
+    mov rax, kernel_entry
+    add rax, rcx
+    jmp rax
+
+global kernel_entry
+kernel_entry:
+    ; the multiboot2 information block address was left in EDI by _start, the
+    ; explicit 32-bit write zeroes the upper half of the register
+    mov edi, edi
+
+.hold:
+    ; deliberate halt, the first C unit takes over from here in F-005
+    hlt
+    jmp .hold
+
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -251,11 +251,76 @@ unit_f003() {
     fi
 }
 
+# F-004 enable_long_mode
+# test_f004_paging_enabled: CR0 reports paging and write protect, CR4 reports PAE
+# test_f004_long_mode: the code segment is the 64-bit one and RIP sits in the
+#   higher half, which no 32-bit segment could represent
+# test_f004_no_fault: no triple fault and no reset during the transition
+unit_f004() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-004 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local out="$BUILD/qemu_f004_regs.log"
+    local intlog="$BUILD/qemu_f004_int.log"
+    rm -f "$out" "$intlog"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        -d int,cpu_reset -D "$intlog" \
+        > "$out" 2>&1
+
+    # the monitor writes through a tty, strip the carriage returns once
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local cr0 cr4 cs rip
+    cr0=$(grep -o 'CR0=[0-9a-f]*' "$out.clean" | head -n 1 | cut -d= -f2)
+    cr4=$(grep -o 'CR4=[0-9a-f]*' "$out.clean" | head -n 1 | cut -d= -f2)
+    cs=$(grep -o '^CS *= *[0-9a-f]*' "$out.clean" | head -n 1 | sed 's/.*= *//')
+    rip=$(grep -o 'RIP=[0-9a-f]*' "$out.clean" | head -n 1 | cut -d= -f2)
+
+    if [ -z "$cr0" ] || [ -z "$cr4" ]; then
+        fail "F-004 control registers not readable from the QEMU monitor"
+        return
+    fi
+
+    # bit 31 is PG, bit 16 is WP, bit 5 of CR4 is PAE, all in decimal comparisons
+    if [ $((0x$cr0 & 2147483648)) -ne 0 ] && [ $((0x$cr0 & 65536)) -ne 0 ] &&
+       [ $((0x$cr4 & 32)) -ne 0 ]; then
+        pass "F-004 CR0 paging and write protect set, CR4 PAE set (CR0=0x$cr0, CR4=0x$cr4)"
+    else
+        fail "F-004 control registers wrong: CR0=0x$cr0 CR4=0x$cr4"
+    fi
+
+    # a 32-bit code segment cannot produce this RIP, so both facts come together
+    if [ "$cs" = "0008" ] && [ "${#rip}" -eq 16 ] && [ "${rip%????????}" = "ffffffff" ]; then
+        pass "F-004 CS=0008 and RIP=0x$rip, 64-bit code running in the higher half"
+    else
+        fail "F-004 not in long mode: CS=$cs RIP=0x$rip"
+    fi
+
+    if [ -f "$intlog" ] && ! grep -q 'Triple fault' "$intlog"; then
+        pass "F-004 no triple fault and no reset during the transition"
+    else
+        fail "F-004 triple fault or reset during the transition"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
     F-003|f003) unit_f003 ;;
-    all) unit_f001; unit_f002; unit_f003 ;;
+    F-004|f004) unit_f004 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

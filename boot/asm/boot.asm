@@ -24,6 +24,7 @@ mb2_header_end:
 ; temporary boot stack, the stack GRUB2 leaves behind is not owned by the kernel
 section .bss
 align 16
+global boot_stack_top
 boot_stack_bottom:
     resb BOOT_STACK_SIZE
 boot_stack_top:
@@ -31,6 +32,7 @@ boot_stack_top:
 section .text
 bits 32
 extern build_page_tables
+extern enable_long_mode
 global _start
 _start:
     ; close the interrupt gate and fix the string direction before any memory access
@@ -59,6 +61,10 @@ _start:
 
     ; the four level tables are ready but not yet active, CR3 takes them in F-004
     call build_page_tables
+
+    ; paging on, Long Mode armed, execution continues in 64-bit code in the
+    ; higher half: enable_long_mode does not return
+    call enable_long_mode
 
 .entry_done:
     ; deliberate halt: every later initialisation belongs to its own unit
