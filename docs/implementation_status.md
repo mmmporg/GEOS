@@ -8,7 +8,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | :--- | :--- | :--- | :--- | :--- |
 | F-001 | `_start` | `boot/asm/boot.asm` | `tests/unit_test.sh F-001` | green |
 | F-002 | `enable_sse` | `boot/asm/boot.asm` | `tests/unit_test.sh F-002` | green |
-| F-003 | `build_page_tables` | `boot/asm/paging.asm` | not written | pending |
+| F-003 | `build_page_tables` | `boot/asm/paging.asm` | `tests/unit_test.sh F-003` | green |
 | F-004 | `enable_long_mode` | `boot/asm/paging.asm` | not written | pending |
 
 ## Working environment
@@ -33,6 +33,23 @@ Reference build machine, image built with the cross toolchain and no fallback:
 - `grub-file --is-x86-multiboot2 build/geos.elf` accepts the image.
 - `make iso` produces `build/geos.iso` (4.9 MiB), booted in QEMU.
 - `tests/global_test.sh`: F-001 green, no triple fault, no vector 8; F-002 green,
-  `CR0=0x00000033` and `CR4=0x00000600` read from the QEMU monitor.
+  `CR0=0x00000033` and `CR4=0x00000600` read from the QEMU monitor; F-003 green,
+  the PML4, the three PDPTs and the three page directories are read back from
+  physical memory: entries 0, 256 and 511 point at three distinct PDPTs, each
+  PDPT[0] carries a present, writable, non huge pointer to its own directory,
+  and entry 511 of a directory maps physical `0x3fe00000` with the huge bit.
 
-Not yet verified: F-003 and beyond, nothing written.
+Not yet verified: F-004 and beyond, nothing written.
+
+## Notes on F-003
+
+The three windows on the first gibibyte (identity, direct map at
+`0xFFFF800000000000`, kernel at `0xFFFFFFFF80000000`) each own a page directory
+instead of sharing one. The content is identical today, but the identity map is
+meant to disappear after the jump to Long Mode while the two others stay, so
+sharing would have to be undone later.
+
+The tables are read with `xp` (physical dump) through the QEMU monitor, so the
+test observes what the CPU would walk and not what the source claims. The image
+is still linked at 1 MiB and not relocated, so symbol values are physical
+addresses until F-004 attaches the higher half.

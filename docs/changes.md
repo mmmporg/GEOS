@@ -62,3 +62,36 @@ Contract notes:
   `tests/global_test.sh` all pass with the cross toolchain and no fallback.
 - The `rodata` segment is empty until the first read-only data lands (F-015,
   serial strings); ld places it at address 0 with size 0 until then.
+
+## F-003 - `build_page_tables`
+
+- `boot/asm/paging.asm` - new unit. Seven tables in `.bss`, each 4 KiB aligned and
+  zeroed before use: one PML4, three PDPTs and three page directories. Each
+  directory maps the first gibibyte as 512 frames of 2 MiB, present, writable,
+  huge. PML4 entries 0, 256 and 511 hand the three windows to their own PDPT:
+  identity at `0`, direct map at `0xFFFF800000000000`, kernel at
+  `0xFFFFFFFF80000000`. Nothing is allocated, the tables are static storage.
+- `boot/asm/boot.asm` - `build_page_tables` declared `extern` and called after
+  `enable_sse`, before the deliberate halt.
+- `tests/unit_test.sh` - `unit_f003`. Two static checks through `readelf -sW`
+  (every table symbol present and 4 KiB aligned) and four runtime checks through
+  the QEMU monitor `xp` command, which dumps physical memory: the three PML4
+  entries point at three distinct PDPTs, each PDPT[0] is present, writable, non
+  huge and points at its own directory, and entry 511 of a directory maps
+  `0x3fe00000` with the huge bit.
+
+Contract notes:
+
+- The three windows each own a directory. Content is identical today, but the
+  identity map disappears after the jump to Long Mode while the two others stay,
+  so sharing would have to be undone later.
+- The tables are only built here, not activated: `CR3` takes the PML4 in F-004,
+  which is also where the image relocates to `0xFFFFFFFF80000000`. Until then
+  symbol values are physical addresses, which is what lets the test dump them.
+- Two test bugs found and fixed, both in the test and not in the code: the
+  monitor writes through a tty, so every line ends with a carriage return that
+  must be stripped before the numbers reach the shell arithmetic; and dash
+  rejects a hexadecimal literal on the right of `-eq`, so the presence, write and
+  huge mask is compared as `131`.
+- `boot/asm/paging.asm` carries a `.note.GNU-stack` section, otherwise ld warns
+  that the object implies an executable stack.
