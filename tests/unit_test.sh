@@ -180,7 +180,7 @@ unit_f003() {
         printf 'xp /1xg 0x%x\n' $((0x$pml4 + 511 * 8))
         printf 'xp /1xg 0x%x\n' $((0x$pdpt_i))
         printf 'xp /1xg 0x%x\n' $((0x$pdpt_d))
-        printf 'xp /1xg 0x%x\n' $((0x$pdpt_k))
+        printf 'xp /1xg 0x%x\n' $((0x$pdpt_k + 510 * 8))
         printf 'xp /1xg 0x%x\n' $((0x$pd_i))
         printf 'xp /1xg 0x%x\n' $((0x$pd_i + 8))
         printf 'xp /1xg 0x%x\n' $((0x$pd_i + 511 * 8))
@@ -221,14 +221,16 @@ unit_f003() {
         fail "F-003 PML4 entries wrong: 0x$(printf %x $e_pml4_0) 0x$(printf %x $e_pml4_256) 0x$(printf %x $e_pml4_511)"
     fi
 
-    # a PDPT entry must not carry PS, that bit belongs to the page directory only
+    # a PDPT entry must not carry PS, that bit belongs to the page directory only.
+    # identity and direct map start at gibibyte 0, the kernel window at gibibyte
+    # 510 of its PML4 slot, which is the whole point of checking this exact entry
     if [ $((e_pdpt_i & 3)) -eq 3 ] && [ $((e_pdpt_i & 0x80)) -eq 0 ] &&
        [ $((e_pdpt_i & frame_mask)) -eq "$pd_addr_i" ] &&
        [ $((e_pdpt_d & frame_mask)) -eq "$pd_addr_d" ] &&
        [ $((e_pdpt_k & frame_mask)) -eq "$pd_addr_k" ]; then
-        pass "F-003 PDPT entry 0 points at its page directory, PS clear"
+        pass "F-003 PDPT entries 0 and 510 point at their directory, PS clear"
     else
-        fail "F-003 PDPT entry 0 wrong: 0x$(printf %x $e_pdpt_i)"
+        fail "F-003 PDPT entries wrong: identity 0x$(printf %x $e_pdpt_i) kernel 0x$(printf %x $e_pdpt_k)"
     fi
 
     # 2 MiB frames, present, writable, huge; entry n must map physical n * 2 MiB

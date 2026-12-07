@@ -12,6 +12,9 @@ HUGE_2M      equ 0x200000
 PML4_DIRECT  equ 256
 ; index of 0xFFFFFFFF80000000 in the PML4, kernel image window
 PML4_KERNEL  equ 511
+; and its index in the PDPT, 0xFFFFFFFF80000000 >> 30 & 0x1ff, the 510th gibibyte
+; of the last PML4 slot, not the first one
+PDPT_KERNEL  equ 510
 
 section .bss
 align 4096
@@ -86,7 +89,10 @@ build_page_tables:
     or  eax, PAGE_PRESENT | PAGE_RW
     mov [boot_pml4 + PML4_KERNEL * 8], eax
 
-    ; each pointer table hands the whole first gibibyte to its own directory
+    ; each pointer table hands the whole first gibibyte to its own directory, the
+    ; kernel window excepted: 0xFFFFFFFF80000000 sits in the 510th gibibyte of
+    ; its last PML4 slot, pointing it at entry 0 would map 0xFFFFFF8000000000
+    ; instead and the CPU would page fault on the first instruction fetch
     mov eax, boot_pd_identity
     or  eax, PAGE_PRESENT | PAGE_RW
     mov [boot_pdpt_identity], eax
@@ -95,7 +101,7 @@ build_page_tables:
     mov [boot_pdpt_direct], eax
     mov eax, boot_pd_kernel
     or  eax, PAGE_PRESENT | PAGE_RW
-    mov [boot_pdpt_kernel], eax
+    mov [boot_pdpt_kernel + PDPT_KERNEL * 8], eax
     ret
 
 ; F-004 enable_long_mode
