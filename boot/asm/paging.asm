@@ -97,3 +97,5 @@ build_page_tables:
     or  eax, PAGE_PRESENT | PAGE_RW
     mov [boot_pdpt_kernel], eax
     ret
+
+section .note.GNU-stack noalloc noexec nowrite progbits
