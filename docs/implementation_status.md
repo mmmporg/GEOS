@@ -9,7 +9,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-001 | `_start` | `boot/asm/boot.asm` | `tests/unit_test.sh F-001` | green |
 | F-002 | `enable_sse` | `boot/asm/boot.asm` | `tests/unit_test.sh F-002` | green |
 | F-003 | `build_page_tables` | `boot/asm/paging.asm` | `tests/unit_test.sh F-003` | green |
-| F-004 | `enable_long_mode` | `boot/asm/paging.asm` | not written | pending |
+| F-004 | `enable_long_mode` | `boot/asm/paging.asm` | `tests/unit_test.sh F-004` | green |
 
 ## Working environment
 
@@ -33,13 +33,20 @@ Reference build machine, image built with the cross toolchain and no fallback:
 - `grub-file --is-x86-multiboot2 build/geos.elf` accepts the image.
 - `make iso` produces `build/geos.iso` (4.9 MiB), booted in QEMU.
 - `tests/global_test.sh`: F-001 green, no triple fault, no vector 8; F-002 green,
-  `CR0=0x00000033` and `CR4=0x00000600` read from the QEMU monitor; F-003 green,
-  the PML4, the three PDPTs and the three page directories are read back from
-  physical memory: entries 0, 256 and 511 point at three distinct PDPTs, each
-  PDPT[0] carries a present, writable, non huge pointer to its own directory,
-  and entry 511 of a directory maps physical `0x3fe00000` with the huge bit.
+  `CR0` keeps EM clear with MP and NE set, `CR4` reports OSFXSR and OSXMMEXCPT;
+  F-003 green, the PML4, the three PDPTs and the three page directories are read
+  back from physical memory: entries 0, 256 and 511 point at three distinct
+  PDPTs, the kernel PDPT is taken at entry 510, each PDPT entry carries a
+  present, writable, non huge pointer to its own directory, and entry 511 of a
+  directory maps physical `0x3fe00000` with the huge bit; F-004 green, `CR0`
+  reports paging and write protect, `CR4` reports PAE, `CS` is `0008` with the
+  long mode bit and `RIP` sits at `0xffffffff8010115b` in the higher half.
 
-Not yet verified: F-004 and beyond, nothing written.
+F-002 numbers moved with F-004 on purpose: the register dump is taken after the
+deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
+The test only asserts the bits the unit owns.
+
+Not yet verified: F-005 and beyond, nothing written.
 
 ## Notes on F-003
 
@@ -50,6 +57,35 @@ meant to disappear after the jump to Long Mode while the two others stay, so
 sharing would have to be undone later.
 
 The tables are read with `xp` (physical dump) through the QEMU monitor, so the
-test observes what the CPU would walk and not what the source claims. The image
-is still linked at 1 MiB and not relocated, so symbol values are physical
-addresses until F-004 attaches the higher half.
+test observes what the CPU would walk and not what the source claims.
+
+Correction, found by F-004: the kernel window sits in entry 510 of its PDPT, not
+entry 0. `0xFFFFFFFF80000000 >> 30` keeps 510, so pointing entry 0 at the
+directory mapped `0xFFFFFF8000000000` instead, and the first instruction fetch
+in the higher half triple faulted. The F-003 test had only checked the structure
+of entry 0 and could not see it. It now dumps entry 510, and `info mem` after
+F-004 lists the three ranges exactly where they belong:
+
+```
+0000000000000000-0000000040000000 -rw
+ffff800000000000-ffff800040000000 -rw
+ffffffff80000000-ffffffffc0000000 -rw
+```
+
+## Notes on F-004
+
+`enable_long_mode` never returns: it sets PAE, loads `CR3`, sets `EFER.LME` and
+`EFER.NXE`, sets `CR0.PG` and `CR0.WP`, loads the GDT, then makes a far jump
+into a 64-bit code segment.
+
+The far jump carries a 32-bit offset, so its target is the low address of
+`long_mode_entry`, still reachable through the identity map. The move to the
+higher half happens afterwards, in 64-bit code, where a register can hold the
+whole address: stack pointer first, then `jmp` to the alias of `kernel_entry`.
+Jumping straight to a `0xFFFFFFFF…` address from 32-bit code would zero the
+upper half of `RIP` and land outside any mapping.
+
+The image is still linked and loaded at 1 MiB, so symbol values remain physical
+addresses and an alias is `symbol + 0xFFFFFFFF80000000`. The VMA/LMA split in
+`boot/linker.ld` comes with the first unit that needs the kernel linked high,
+before the identity map is dropped.

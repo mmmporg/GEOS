@@ -95,3 +95,44 @@ Contract notes:
   huge mask is compared as `131`.
 - `boot/asm/paging.asm` carries a `.note.GNU-stack` section, otherwise ld warns
   that the object implies an executable stack.
+
+## F-003 correction - kernel window index
+
+- `boot/asm/paging.asm` - `boot_pdpt_kernel` is filled at entry 510, not entry 0.
+  `0xFFFFFFFF80000000 >> 30 & 0x1ff` is 510: the window opens in the 510th
+  gibibyte of the last PML4 slot. Entry 0 mapped `0xFFFFFF8000000000` instead,
+  which no unit was reading yet, so F-003 stayed green while the mapping was
+  wrong. F-004 failed on the first instruction fetch and exposed it.
+- `tests/unit_test.sh` - `unit_f003` dumps entry 510 of the kernel PDPT. The
+  previous check on entry 0 could not distinguish the two addresses, which is
+  exactly why the defect went through.
+
+## F-004 - `enable_long_mode`
+
+- `boot/asm/paging.asm` - new unit, `enable_long_mode` and the 64-bit entry it
+  jumps to. GDT in `.rodata` with a null, a ring 0 code and a ring 0 data
+  descriptor. Sequence: `CR4.PAE`, `CR3` = PML4 physical, `EFER.LME | EFER.NXE`,
+  `CR0.PG | CR0.WP`, `lgdt`, far jump to the 64-bit code selector.
+- `boot/asm/paging.asm` - `long_mode_entry` reloads the data segments, takes the
+  boot stack through its higher half alias, then jumps to the alias of
+  `kernel_entry`, which halts for now. `_start` passes the multiboot2 block
+  address in `EDI`, `kernel_entry` keeps it in `RDI`.
+- `boot/asm/boot.asm` - `boot_stack_top` exported, `enable_long_mode` declared
+  and called after `build_page_tables`.
+- `tests/unit_test.sh` - `unit_f004`. Reads the register dump from the monitor:
+  `CR0` paging and write protect, `CR4` PAE, `CS=0008`, and a 16-digit `RIP`
+  starting with `ffffffff`. A 32-bit code segment cannot produce that `RIP`, so
+  one assertion covers both the mode and the higher half. The `-d int,cpu_reset`
+  log is checked for a triple fault.
+
+Contract notes:
+
+- The far jump made in 32-bit mode carries a 32-bit offset, so it targets the low
+  address of `long_mode_entry`, still reachable through the identity map. The
+  move to the higher half happens in 64-bit code, where a register holds the full
+  address. A direct far jump to `0xFFFFFFFF80101158` from 32-bit code would have
+  loaded `RIP` as `0x0000000080101158` and faulted.
+- `EFER.NXE` is set now so the tables can carry a no execute bit later; every
+  entry still has it clear, so nothing is non executable yet.
+- The identity map is still alive. Dropping it, and linking the image high with a
+  VMA/LMA split, belong to a later unit.
