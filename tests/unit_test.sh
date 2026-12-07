@@ -232,9 +232,10 @@ unit_f003() {
     fi
 
     # 2 MiB frames, present, writable, huge; entry n must map physical n * 2 MiB
-    if [ $((e_pd0 & 0x83)) -eq 0x83 ] && [ $((e_pd0 & frame_mask)) -eq 0 ] &&
-       [ $((e_pd1 & 0x83)) -eq 0x83 ] && [ $((e_pd1 & frame_mask)) -eq 2097152 ] &&
-       [ $((e_pd511 & 0x83)) -eq 0x83 ] &&
+    # the right operand of -eq stays decimal, dash refuses a hexadecimal literal there
+    if [ $((e_pd0 & 131)) -eq 131 ] && [ $((e_pd0 & frame_mask)) -eq 0 ] &&
+       [ $((e_pd1 & 131)) -eq 131 ] && [ $((e_pd1 & frame_mask)) -eq 2097152 ] &&
+       [ $((e_pd511 & 131)) -eq 131 ] &&
        [ $((e_pd511 & frame_mask)) -eq 1071644672 ]; then
         pass "F-003 page directory maps 2 MiB frames, entry 511 at 0x3fe00000"
     else
@@ -242,7 +243,7 @@ unit_f003() {
     fi
 
     # the direct map and the kernel window get their own, non shared, directory
-    if [ $((e_pd_d0 & 0x83)) -eq 0x83 ] && [ $((e_pd_k0 & 0x83)) -eq 0x83 ] &&
+    if [ $((e_pd_d0 & 131)) -eq 131 ] && [ $((e_pd_k0 & 131)) -eq 131 ] &&
        [ $((e_pd_d0 & frame_mask)) -eq 0 ] && [ $((e_pd_k0 & frame_mask)) -eq 0 ]; then
         pass "F-003 direct map and kernel windows have their own page directory"
     else
