@@ -173,3 +173,54 @@ Contract notes:
 - One test bug, in the test only: the selector was extracted by splitting on
   "=", which also matched the `DPL=0` token at the end of the same line and
   returned `0` for every register. The second field is now read directly.
+
+## F-006 - kernel_entry_asm
+
+Scope: the last assembly step of the boot path. `kernel_entry` leaves the boot
+loader stack, installs the kernel stack, calls `kernel_main` with the multiboot2
+block and never comes back with a valid continuation.
+
+- `boot/asm/kernel_entry.asm` - new. `kernel_entry` keeps the block address in
+  `RBX`, sets `RSP` to `kernel_stack_top + KERNEL_VIRT_BASE` and aligns it to 16,
+  clears `RBP`, reloads the descriptor table through `load_gdt` with its higher
+  half descriptor, restores `RDI` and calls `kernel_main`. If the call returns,
+  the path lands in a `cli` / `hlt` loop: the final version never returns.
+  `kernel_stack_bottom` / `kernel_stack_top` bracket a 16 KiB stack in `.bss`.
+- `boot/asm/paging.asm` - `kernel_entry` moved out, `long_mode_entry` now jumps to
+  the external symbol. F-003 and F-004 own nothing that happens after the jump.
+- `abi/status.h` - new. `geos_status_t` as `int32_t` plus the status table of
+  section 3.2, written once so nothing redefines a code locally.
+- `kernel/include/kernel/kernel_main.h` - new. `mb2_info_t` is opaque here, the
+  layout is owned by `kernel/mm/include/multiboot2.h` and arrives with the PMM.
+  `kernel_boot_info` exposes the block handed over by GRUB.
+- `kernel/kernel_main.c` - new, first C unit of the tree. F-006 scope only: store
+  the block, return `GEO_OK`. The eight steps of EF-01 are F-014 and are absent
+  on purpose.
+- `Makefile` - `-Wa,--noexecstack` on the C and C++ flags. The C objects had no
+  `.note.GNU-stack`, so `ld` warned that it would assume an executable stack:
+  against EP-11 that assumption is not acceptable even when the linker is right
+  by accident.
+- `tests/unit_test.sh` - `unit_f006`. Three checks: `RSP` at the top of the
+  kernel stack with the `ffffffff` prefix of the higher half; `kernel_boot_info`
+  non zero and the block behind it starting with a plausible `total_size` and a
+  zero reserved word; `HLT=1` with `CS=0008`, so the call returned to the entry
+  and the machine is parked, not lost.
+
+Contract notes:
+
+- The stack is taken from the image and not from the boot loader: the address is
+  the symbol plus the kernel window base, so `RSP` is canonical before the first
+  `push`. GRUB leaves its own stack low, and the first C frame would otherwise
+  live in memory the PMM will hand out at F-040.
+- `RDI` is preserved across `load_gdt` by keeping it in `RBX`; `load_gdt` takes
+  its argument in `RDI`, so the block address cannot simply stay there.
+- Reading the block back from physical memory, instead of comparing the pointer
+  with itself, is what proves the handover: `total_size` 227 and `reserved` 0
+  come from GRUB, not from a constant in the image.
+- The image is still linked at 1 MiB with `VMA = LMA`, so `-mcmodel=kernel` code
+  reaches its globals through the identity map. This works because the identity
+  map is still on; before it is dropped, `boot/linker.ld` needs the high VMA /
+  1 MiB LMA split and a low trampoline as the ELF entry point.
+- One test bug, in the test only: `RSP` was read from the `RIP=` line, which does
+  not carry it, so the value came out as `RIP=ffffffff801010a7`. The register
+  line holding `RSP=` is now the one matched.

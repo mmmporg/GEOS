@@ -11,7 +11,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-003 | `build_page_tables` | `boot/asm/paging.asm` | `tests/unit_test.sh F-003` | green |
 | F-004 | `enable_long_mode` | `boot/asm/paging.asm` | `tests/unit_test.sh F-004` | green |
 | F-005 | `load_gdt` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-005` | green |
-| F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | not written | pending |
+| F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | `tests/unit_test.sh F-006` | green |
 
 ## Working environment
 
@@ -52,7 +52,7 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-006 and beyond, nothing written.
+Not yet verified: F-007 and beyond, nothing written.
 
 ## Notes on F-003
 
@@ -95,3 +95,15 @@ The image is still linked and loaded at 1 MiB, so symbol values remain physical
 addresses and an alias is `symbol + 0xFFFFFFFF80000000`. The VMA/LMA split in
 `boot/linker.ld` comes with the first unit that needs the kernel linked high,
 before the identity map is dropped.
+
+F-006 closes the boot path: the kernel stack comes from the image, `kernel_main`
+runs in C and receives the multiboot2 block. `RSP` sits at `0xffffffff8010b000`,
+the block read back from physical memory carries `total_size` 227 and a zero
+`reserved`, and the machine is parked in the halt loop with `CS=0008` after the
+call. `kernel_main` is a stub here: the orchestration of EF-01 is F-014.
+
+Known architectural debt, stated so it is not lost: the image is still linked at
+1 MiB with `VMA = LMA`, and the C code reaches its globals through the identity
+map. Before the identity map is dropped, `boot/linker.ld` must split VMA (high)
+from LMA (1 MiB) and a low trampoline must become the ELF entry point, because
+GRUB jumps to `e_entry` in 32-bit mode with paging off.

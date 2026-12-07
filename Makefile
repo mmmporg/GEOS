@@ -19,10 +19,12 @@ INCLUDES := -Iabi -Ikernel/include -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
-            -mno-red-zone -mcmodel=kernel -Wall -Wextra -Werror $(INCLUDES)
+            -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
+            -Wall -Wextra -Werror $(INCLUDES)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
-            -mno-red-zone -mcmodel=kernel -Wall -Wextra -Werror $(INCLUDES)
+            -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
+            -Wall -Wextra -Werror $(INCLUDES)
 ASFLAGS  := -f elf64 -g -F dwarf
 LDFLAGS  := -n -T boot/linker.ld
 

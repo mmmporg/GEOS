@@ -446,7 +446,7 @@ unit_f006() {
     tr -d '\r' < "$out" > "$out.clean"
 
     local rsp cs hlt
-    rsp=$(grep -m 1 'RIP=' "$out.clean" | sed 's/.*RSP=//; s/ .*//')
+    rsp=$(grep -m 1 'RSP=' "$out.clean" | sed 's/.*RSP=//; s/ .*//')
     hlt=$(grep -m 1 'RIP=' "$out.clean" | sed 's/.*HLT=//; s/ .*//')
     cs=$(grep -m 1 '^CS *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
 
