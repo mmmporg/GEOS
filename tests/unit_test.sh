@@ -125,10 +125,134 @@ unit_f002() {
     fi
 }
 
+# F-003 build_page_tables
+# test_f003_alignment: every table symbol sits on a 4 KiB boundary in the image
+# test_f003_links: PML4 entries 0, 256 and 511 point at distinct PDPTs, each PDPT
+#   points at its own page directory, with present and writable bits set
+# test_f003_huge_pages: each page directory maps 0..1 GiB in 2 MiB pages, the
+#   physical address of every entry equal to index * 2 MiB
+# The tables are read from physical memory through the QEMU monitor, so the test
+# observes what the CPU would walk, not what the source claims.
+unit_f003() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-003 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    # the image is linked at 1 MiB and not relocated yet, load address equals link
+    # address, so a symbol value is directly the physical address to dump
+    sym() { readelf -sW "$ELF" | awk -v s="$1" '$8 == s { print $2; exit }'; }
+
+    local pml4 pdpt_i pdpt_d pdpt_k pd_i pd_d pd_k
+    pml4=$(sym boot_pml4)
+    pdpt_i=$(sym boot_pdpt_identity)
+    pdpt_d=$(sym boot_pdpt_direct)
+    pdpt_k=$(sym boot_pdpt_kernel)
+    pd_i=$(sym boot_pd_identity)
+    pd_d=$(sym boot_pd_direct)
+    pd_k=$(sym boot_pd_kernel)
+
+    if [ -z "$pml4" ] || [ -z "$pd_k" ]; then
+        fail "F-003 table symbols absent from the image"
+        return
+    fi
+
+    local misaligned=""
+    for s in "$pml4" "$pdpt_i" "$pdpt_d" "$pdpt_k" "$pd_i" "$pd_d" "$pd_k"; do
+        [ $((0x$s % 4096)) -eq 0 ] || misaligned="$misaligned 0x$s"
+    done
+    if [ -z "$misaligned" ]; then
+        pass "F-003 all seven tables are 4 KiB aligned"
+    else
+        fail "F-003 misaligned table(s):$misaligned"
+    fi
+
+    local out="$BUILD/qemu_f003_mem.log"
+    rm -f "$out"
+
+    # one dump per entry of interest, in a fixed order, parsed by position
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$pml4))
+        printf 'xp /1xg 0x%x\n' $((0x$pml4 + 256 * 8))
+        printf 'xp /1xg 0x%x\n' $((0x$pml4 + 511 * 8))
+        printf 'xp /1xg 0x%x\n' $((0x$pdpt_i))
+        printf 'xp /1xg 0x%x\n' $((0x$pdpt_d))
+        printf 'xp /1xg 0x%x\n' $((0x$pdpt_k))
+        printf 'xp /1xg 0x%x\n' $((0x$pd_i))
+        printf 'xp /1xg 0x%x\n' $((0x$pd_i + 8))
+        printf 'xp /1xg 0x%x\n' $((0x$pd_i + 511 * 8))
+        printf 'xp /1xg 0x%x\n' $((0x$pd_d))
+        printf 'xp /1xg 0x%x\n' $((0x$pd_k))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    set -- $(awk '/^[0-9a-f]+: / { print $NF }' "$out")
+    if [ $# -lt 11 ]; then
+        fail "F-003 page tables not readable from the QEMU monitor"
+        return
+    fi
+
+    local e_pml4_0=$((0x$1)) e_pml4_256=$((0x$2)) e_pml4_511=$((0x$3))
+    local e_pdpt_i=$((0x$4)) e_pdpt_d=$((0x$5)) e_pdpt_k=$((0x$6))
+    local e_pd0=$((0x$7)) e_pd1=$((0x$8)) e_pd511=$((0x$9))
+    local e_pd_d0=$((0x${10})) e_pd_k0=$((0x${11}))
+
+    local frame_mask=0x000FFFFFFFFFF000
+    local addr_i=$((0x$pdpt_i)) addr_d=$((0x$pdpt_d)) addr_k=$((0x$pdpt_k))
+    local pd_addr_i=$((0x$pd_i)) pd_addr_d=$((0x$pd_d)) pd_addr_k=$((0x$pd_k))
+
+    # present and writable on all three top entries, and three distinct PDPTs
+    if [ $((e_pml4_0 & 3)) -eq 3 ] && [ $((e_pml4_256 & 3)) -eq 3 ] &&
+       [ $((e_pml4_511 & 3)) -eq 3 ] &&
+       [ $((e_pml4_0 & frame_mask)) -eq "$addr_i" ] &&
+       [ $((e_pml4_256 & frame_mask)) -eq "$addr_d" ] &&
+       [ $((e_pml4_511 & frame_mask)) -eq "$addr_k" ]; then
+        pass "F-003 PML4 0/256/511 point at the three PDPTs, present and writable"
+    else
+        fail "F-003 PML4 entries wrong: 0x$(printf %x $e_pml4_0) 0x$(printf %x $e_pml4_256) 0x$(printf %x $e_pml4_511)"
+    fi
+
+    # a PDPT entry must not carry PS, that bit belongs to the page directory only
+    if [ $((e_pdpt_i & 3)) -eq 3 ] && [ $((e_pdpt_i & 0x80)) -eq 0 ] &&
+       [ $((e_pdpt_i & frame_mask)) -eq "$pd_addr_i" ] &&
+       [ $((e_pdpt_d & frame_mask)) -eq "$pd_addr_d" ] &&
+       [ $((e_pdpt_k & frame_mask)) -eq "$pd_addr_k" ]; then
+        pass "F-003 PDPT entry 0 points at its page directory, PS clear"
+    else
+        fail "F-003 PDPT entry 0 wrong: 0x$(printf %x $e_pdpt_i)"
+    fi
+
+    # 2 MiB frames, present, writable, huge; entry n must map physical n * 2 MiB
+    if [ $((e_pd0 & 0x83)) -eq 0x83 ] && [ $((e_pd0 & frame_mask)) -eq 0 ] &&
+       [ $((e_pd1 & 0x83)) -eq 0x83 ] && [ $((e_pd1 & frame_mask)) -eq 2097152 ] &&
+       [ $((e_pd511 & 0x83)) -eq 0x83 ] &&
+       [ $((e_pd511 & frame_mask)) -eq 1071644672 ]; then
+        pass "F-003 page directory maps 2 MiB frames, entry 511 at 0x3fe00000"
+    else
+        fail "F-003 page directory entries wrong: 0x$(printf %x $e_pd0) 0x$(printf %x $e_pd1) 0x$(printf %x $e_pd511)"
+    fi
+
+    # the direct map and the kernel window get their own, non shared, directory
+    if [ $((e_pd_d0 & 0x83)) -eq 0x83 ] && [ $((e_pd_k0 & 0x83)) -eq 0x83 ] &&
+       [ $((e_pd_d0 & frame_mask)) -eq 0 ] && [ $((e_pd_k0 & frame_mask)) -eq 0 ]; then
+        pass "F-003 direct map and kernel windows have their own page directory"
+    else
+        fail "F-003 direct map or kernel directory missing"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
-    all) unit_f001; unit_f002 ;;
+    F-003|f003) unit_f003 ;;
+    all) unit_f001; unit_f002; unit_f003 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

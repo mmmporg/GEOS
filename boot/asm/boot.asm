@@ -56,6 +56,9 @@ _start:
     ; instructions are legal from here and faults stay precise
     call enable_sse
 
+    ; the four level tables are ready but not yet active, CR3 takes them in F-004
+    call build_page_tables
+
 .entry_done:
     ; deliberate halt: every later initialisation belongs to its own unit
     hlt
