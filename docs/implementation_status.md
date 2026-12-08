@@ -16,6 +16,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-008 | `load_tr` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-008` | green |
 | F-009 | `enter_ring3_iretq` | `boot/asm/transition.asm` | `tests/unit_test.sh F-009` | green |
 | F-010 | `syscall_entry_asm` | `boot/asm/transition.asm` | `tests/unit_test.sh F-010` | green |
+| F-011 | `switch_to` | `boot/asm/switch.asm` | `tests/unit_test.sh F-011` | green |
 
 ## Working environment
 
@@ -56,7 +57,40 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-011 and beyond, nothing written.
+Not yet verified: F-012 and beyond, nothing written.
+## Notes on F-011
+
+`switch_to` is the mirror image of `syscall_entry_asm`: one writes a frame the CPU
+can resume from, the other only has to preserve what a C function promises. So the
+saved set is exactly the callee-saved registers plus RSP and RIP, 64 bytes, and
+`context_t` carries assertions on the size and on the two last offsets.
+
+- RSP is saved as it stands, pointing at the return address the `call` pushed, and
+  RIP is that same word read from the stack. The two fields overlap by design: it
+  costs one load on the save path and it is what makes a hand built context
+  possible, since a builder only has to supply a stack top and an entry point.
+- The restore writes the target RIP back at the target RSP before the `ret`. For a
+  suspended thread that rewrites a word with its own value; for a fresh context it
+  is what puts the entry point where `ret` will pop it from. No separate branch,
+  no special case for the first activation.
+- Order matters on the restore: the six registers first, then RIP into RAX, and
+  RSP last. After RSP is loaded the old stack is gone, so every load that comes
+  after it would have to be RIP relative to be safe.
+
+Testing: the encoding check disassembles the function and counts the stores into
+`prev` and the loads from `next` at `(%rdi)` and `(%rsi)`. The behavioural check
+uses `SWITCH_DEMO=1`: two contexts are built by hand, the CPU goes to thread A,
+A yields to B, B clobbers r14 and r15 on purpose and yields back to A. A then
+finds its own r14 intact and its own r15 unchanged, which can only happen if the
+save and the restore are symmetric, and writes `0x600D5117` as proof it is
+running again on its own stack.
+
+The first version of that harness failed, and the failure was worth keeping: the
+stack tops had been placed at the end of each `resb`, and the marker words came
+right after the last stack, so the write of the entry point landed on
+`sw_mark_a1`. The markers now sit before the contexts and the stacks, and each
+hand built context starts at `stack_top - 8`, the slot `switch_to` fills with RIP.
+`thread_create` will have to do the same, and this is the reason.
 
 ## Notes on F-010
 

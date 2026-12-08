@@ -397,3 +397,51 @@ impossible, so a same-ring test of the gate cannot exist. And `0x40000000` canno
 serve as the user page: it falls outside the 0..1 GiB window the identity
 mapping covers, at PDE index 512, so the harness would have to build a new page
 directory for nothing.
+
+## F-011 - switch_to
+
+Files: `boot/asm/switch.asm`, `boot/asm/demo_switch.asm`,
+`kernel/sched/include/scheduler.h`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh`.
+
+What it does: `void switch_to(context_t *prev, context_t *next)`. Saves r15, r14,
+r13, r12, rbp, rbx, RSP and the return address into `prev`, then reloads all eight
+from `next`, writes the target RIP back at the target RSP and returns through
+`ret`, so the CPU continues in `next` on its own stack.
+
+Contract notes:
+
+- `context_t` is 64 bytes, `aligned(16)`, and the header asserts the size plus the
+  offsets of `rsp` (48) and `rip` (56). Those two are the only fields a hand built
+  context has to set, and a silent drift there would corrupt a thread much later,
+  at a place where it cannot be debugged.
+- RSP is saved as it stands, so it points at the return address the `call` pushed;
+  RIP is that same word read out. The redundancy is deliberate: a builder supplies
+  a stack top and an entry point, nothing else.
+- The restore writes RIP back at the restored RSP before the `ret`. Suspended
+  thread: the word already holds that value. Fresh context: that is exactly where
+  `ret` has to find the entry point. One code path, both cases.
+- Load order on the restore is not free: the six registers, then RIP into RAX, then
+  RSP last. Once RSP is loaded the previous stack is unreachable, so anything after
+  it would have to be RIP relative.
+- The unit touches nothing else. No TSS RSP0 update, no FPU area swap, no runqueue:
+  `thread_t` and the policy are later units, and the sheet gives `switch_to` the
+  register file only.
+
+Testing: the encoding check disassembles the function and requires the stores into
+`prev` at `(%rdi)` and the loads from `next` at `(%rsi)`, plus the trailing `ret`.
+The behavioural check builds with `SWITCH_DEMO=1`: two hand built contexts, thread
+A yields to B, B trashes r14 and r15, B yields back, A verifies its own values are
+back and writes `0x600D5117`.
+
+Result: `[ PASS ] F-011 each context resumed with its own r15, handover is not
+crossed` and `[ PASS ] F-011 thread A resumed on its own stack with r14 intact,
+magic 0x600d5117`. Global suite green, F-001 to F-011.
+
+A real bug came out of this unit, and it is the kind that would have cost a day
+later. The first harness put the marker words after the stacks and gave each
+context `rsp = stack_top`. The top of stack B was then the address of
+`sw_mark_a1`, and the entry point that `switch_to` writes at `[rsp]` overwrote the
+marker. Nothing crashed, the run simply recorded the wrong value, which is worse.
+Both halves of the fix are now the documented convention: data that must survive
+sits below the stacks, and a context starts at `stack_top - 8`.
