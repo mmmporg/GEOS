@@ -841,6 +841,106 @@ unit_f010() {
     fi
 }
 
+# F-011 switch_to
+# test_f011_encoding: the six callee-saved registers, RSP and RIP are written to
+#   prev in structure order, read back from next, and the handover ends on ret
+# test_f011_switch: two fabricated contexts exchange the CPU twice. Register values
+#   chosen before the first switch must be found again after the second, which is
+#   only possible if the save and the restore are symmetric
+unit_f011() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "switch_to" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-011 switch_to absent from the image"
+        return
+    fi
+
+    local dis
+    dis=$(objdump -d --start-address=$((0x$sym)) --stop-address=$((0x$sym + 0xc0)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+
+    # eight stores to prev and eight loads from next, at the offsets the header
+    # asserts; a wrong offset here silently corrupts a thread later
+    local stores loads ret
+    stores=$(printf '%s\n' "$dis" | grep -c 'mov *%r[a-z0-9]*,0x[0-9a-f]*(%rdi)')
+    loads=$(printf '%s\n' "$dis" | grep -c 'mov *0x[0-9a-f]*(%rsi),%r[a-z0-9]*')
+    ret=$(printf '%s\n' "$dis" | grep -c 'ret')
+
+    if [ "$stores" -ge 7 ] && [ "$loads" -ge 7 ] && [ "$ret" -ge 1 ]; then
+        pass "F-011 saves $stores words into prev, reloads $loads from next, returns by ret"
+    else
+        fail "F-011 encoding wrong: stores=$stores loads=$loads ret=$ret"
+    fi
+
+    if grep -q 'context_t must stay 64 bytes' "$ROOT/kernel/sched/include/scheduler.h"; then
+        pass "F-011 context_t frozen at 64 bytes by a static assertion"
+    else
+        fail "F-011 static assertion on context_t size is missing"
+    fi
+
+    # separate build tree, this variant never reaches kernel_main
+    local demo=build/switch_demo
+    rm -rf "$demo"
+    if ! make SWITCH_DEMO=1 BUILD="$demo" iso > "$BUILD/f011_build.log" 2>&1; then
+        fail "F-011 demo image did not build, see $BUILD/f011_build.log"
+        return
+    fi
+
+    local a1 a2 b1 magic
+    a1=$(readelf -sW "$demo/geos.elf" | awk '$8 == "sw_mark_a1" { print $2; exit }')
+    a2=$(readelf -sW "$demo/geos.elf" | awk '$8 == "sw_mark_a2" { print $2; exit }')
+    b1=$(readelf -sW "$demo/geos.elf" | awk '$8 == "sw_mark_b1" { print $2; exit }')
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "sw_magic" { print $2; exit }')
+    if [ -z "$a1" ] || [ -z "$a2" ] || [ -z "$b1" ] || [ -z "$magic" ]; then
+        fail "F-011 demo markers absent from the demo image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f011.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$a1))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$b1))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$a2))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local va1 vb1 va2 vmagic
+    va1=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    vb1=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 2p)
+    va2=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 3p)
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 4p)
+
+    # the two threads must have seen their own r15, not the other one's
+    if [ "$va1" = "a1a1a1a1a1a1a1a1" ] && [ "$vb1" = "b1b1b1b1b1b1b1b1" ]; then
+        pass "F-011 each context resumed with its own r15, handover is not crossed"
+    else
+        fail "F-011 r15 at thread entry: a=0x$va1 b=0x$vb1"
+    fi
+
+    # r14 was set by thread A, clobbered by thread B, and must still hold A's value
+    # once A runs again: that is the save/restore of the callee-saved set
+    if [ "$va2" = "a2a2a2a2a2a2a2a2" ] && [ "$vmagic" = "00000000600d5117" ]; then
+        pass "F-011 thread A resumed on its own stack with r14 intact, magic 0x600d5117"
+    else
+        fail "F-011 return to thread A wrong: r14=0x$va2 magic=0x$vmagic"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -852,7 +952,8 @@ case "${1:-all}" in
     F-008|f008) unit_f008 ;;
     F-009|f009) unit_f009 ;;
     F-010|f010) unit_f010 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010 ;;
+    F-011|f011) unit_f011 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

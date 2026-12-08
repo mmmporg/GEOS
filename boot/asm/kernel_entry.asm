@@ -31,6 +31,10 @@ extern enter_ring3_iretq
 extern demo_syscall_run
 %endif
 
+%ifdef SWITCH_DEMO
+extern demo_switch_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -91,6 +95,13 @@ kernel_entry:
     mov rdi, 0x0000000000400000
     mov rsi, 0x00007FFFFFFFFFF0
     call enter_ring3_iretq
+    hlt
+%endif
+
+%ifdef SWITCH_DEMO
+    ; test build only: two fabricated contexts hand the CPU back and forth, the
+    ; last one never returns here
+    call demo_switch_run
     hlt
 %endif
 
