@@ -18,6 +18,7 @@ extern load_gdt
 extern boot_gdt_descriptor
 extern load_idt
 extern boot_idt_descriptor
+extern load_tr
 
 section .text
 kernel_entry:
@@ -46,6 +47,10 @@ kernel_entry:
     ; higher half alias. Its entries are still empty, F-025 fills them.
     lea rdi, [rel boot_idt_descriptor]
     call load_idt
+
+    ; the task register points at the TSS descriptor of index 5, so RSP0 and the
+    ; IST slots are addressable before any Ring 3 transition of F-009
+    call load_tr
 
     mov rdi, rbx
     call kernel_main

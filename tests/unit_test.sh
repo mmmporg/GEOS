@@ -381,8 +381,10 @@ unit_f005() {
         *) gdt_ok=0 ;;
     esac
 
-    if [ "$gdt_ok" -eq 1 ] && [ "$gdt_limit" = "00000027" ]; then
-        pass "F-005 GDTR base 0x$gdt_base limit 0x$gdt_limit, higher half, five entries"
+    # limit 0x37 is seven descriptors: the five of F-005 plus the 16 byte TSS
+    # descriptor of F-008, byte granularity
+    if [ "$gdt_ok" -eq 1 ] && [ "$gdt_limit" = "00000037" ]; then
+        pass "F-005 GDTR base 0x$gdt_base limit 0x$gdt_limit, higher half, seven slots"
     else
         fail "F-005 GDTR wrong: base 0x$gdt_base limit 0x$gdt_limit"
     fi
@@ -594,6 +596,76 @@ unit_f007() {
     fi
 }
 
+# F-008 load_tr
+# test_f008_task_register: TR holds TSS_SEL and points at the TSS of the image,
+#   which is what makes RSP0 and the IST slots reachable from the CPU side
+# test_f008_no_io_bitmap: iopb_offset equals the limit, so Ring 3 gets no port at
+#   all instead of the whole map an all zero structure would grant
+unit_f008() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-008 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "tss64" { print $2; exit }')
+    if [ -z "$sym" ] || [ -z "$(readelf -sW "$ELF" | awk '$8 == "load_tr" { print $2; exit }')" ]; then
+        fail "F-008 tss64 or load_tr absent from the image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f008.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'xp /2xg 0x%x\n' $((0x$sym + 96))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local tr_sel tr_base tr_limit low6
+    tr_sel=$(grep -m 1 '^TR *=' "$out.clean" | awk '{ sub(/^=+/, "", $2); print $2 }')
+    tr_base=$(grep -m 1 '^TR *=' "$out.clean" | awk '{ print $3 }')
+    tr_limit=$(grep -m 1 '^TR *=' "$out.clean" | awk '{ print $4 }')
+    low6=$(printf '%s' "$sym" | sed 's/.*\(......\)$/\1/')
+
+    case "$tr_base" in
+        ffffffff*"$low6") base_ok=1 ;;
+        *) base_ok=0 ;;
+    esac
+
+    if [ "$tr_sel" = "0028" ] && [ "$base_ok" -eq 1 ] && [ "$tr_limit" = "00000067" ]; then
+        pass "F-008 TR=0028 base 0x$tr_base limit 0x$tr_limit, 104 byte TSS of the image"
+    else
+        fail "F-008 TR wrong: selector $tr_sel base 0x$tr_base limit 0x$tr_limit"
+    fi
+
+    # bytes 96..103 hold the tail of the IST block, reserved3 and iopb_offset; the
+    # last half word is the offset of the I/O bitmap and must be the limit itself
+    local tail iopb
+    tail=$(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | head -n 1)
+    if [ -z "$tail" ]; then
+        fail "F-008 TSS tail not readable"
+    else
+        iopb=$(printf '%s' "$tail" | sed 's/.*\(....\)$/\1/')
+        if [ "$iopb" = "0068" ]; then
+            pass "F-008 iopb_offset 0x0068, no I/O bitmap, Ring 3 has no port"
+        else
+            fail "F-008 iopb_offset is 0x$iopb, expected 0x0068"
+        fi
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -602,7 +674,8 @@ case "${1:-all}" in
     F-005|f005) unit_f005 ;;
     F-006|f006) unit_f006 ;;
     F-007|f007) unit_f007 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007 ;;
+    F-008|f008) unit_f008 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

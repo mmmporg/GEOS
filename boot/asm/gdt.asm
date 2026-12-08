@@ -19,7 +19,15 @@ gdt64:
     dq 0x00C0F2000000FFFF
     ; index 4 USER_CS, ring 3 code, access 0xfa, granularity 0x20: L=1
     dq 0x00A0FA000000FFFF
-    ; index 5 and 6 stay empty until F-008 installs the 16 byte TSS descriptor
+    ; index 5 and 6, the 16 byte TSS descriptor of F-008. Limit 0x67 is the 104
+    ; byte tss64_t minus one, byte granularity, base the higher half alias.
+    dw 0x0067
+    dw ((tss64 + KERNEL_VIRT_BASE) & 0xFFFF)
+    db (((tss64 + KERNEL_VIRT_BASE) >> 16) & 0xFF)
+    db 0x89                                  ; present, DPL 0, available 64-bit TSS
+    db 0x00                                  ; G=0, limit 19:16 = 0
+    db (((tss64 + KERNEL_VIRT_BASE) >> 24) & 0xFF)
+    dd ((tss64 + KERNEL_VIRT_BASE) >> 32)
 gdt64_end:
 
 ; six byte pointer, read by the 32-bit lgdt of enable_long_mode where a 64-bit
@@ -35,6 +43,17 @@ global boot_gdt_descriptor
 boot_gdt_descriptor:
     dw gdt64_end - gdt64 - 1
     dq gdt64 + KERNEL_VIRT_BASE
+
+section .data
+; F-008 TSS, 104 bytes exactly. iopb_offset = 104 means there is no I/O bitmap,
+; so in/out are refused to Ring 3 instead of being granted by a zeroed field that
+; would point the bitmap at the start of the structure. rsp0 and the IST slots
+; stay zero until tss_init (F-022) fills them per CPU.
+align 16
+global tss64
+tss64:
+    times 102 db 0
+    dw 104
 
 section .text
 bits 64
@@ -61,6 +80,15 @@ load_gdt:
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    ret
+
+global load_tr
+; void load_tr(void)
+; F-008. ltr is only legal at CPL 0 with a present descriptor of type 0x9 in the
+; GDT, so a wrong selector faults here and not on the first Ring 3 entry.
+load_tr:
+    mov ax, TSS_SEL
+    ltr ax
     ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits
