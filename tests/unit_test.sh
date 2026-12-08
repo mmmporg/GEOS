@@ -519,6 +519,81 @@ unit_f006() {
     fi
 }
 
+# F-007 load_idt
+# test_f007_table: the storage exists, is 4 KiB aligned and still zeros, the stub
+#   table of F-025 is what fills it
+# test_f007_register: IDTR points at the higher half alias of that storage with a
+#   limit covering 256 entries of 16 bytes
+unit_f007() {
+    require_tools
+
+    if [ ! -f "$ISO" ]; then
+        fail "F-007 iso missing: $ISO (run make iso first)"
+        return
+    fi
+
+    local sym stub
+    sym=$(readelf -sW "$ELF" | awk '$8 == "idt64" { print $2; exit }')
+    stub=$(readelf -sW "$ELF" | awk '$8 == "load_idt" { print $2; exit }')
+    if [ -z "$sym" ] || [ -z "$stub" ]; then
+        fail "F-007 idt64 or load_idt absent from the image"
+        return
+    fi
+
+    # 256 entries of 16 bytes need 4 KiB, the table must sit on a page boundary
+    # for the limit to cover it without crossing into a neighbour structure
+    local tail
+    tail=$(printf '%s' "$sym" | sed 's/.*\(...\)$/\1/')
+    if [ "$tail" = "000" ]; then
+        pass "F-007 idt64 at 0x$sym, 4 KiB aligned"
+    else
+        fail "F-007 idt64 not page aligned: 0x$sym"
+    fi
+
+    local out="$BUILD/qemu_f007.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$sym))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local idt_base idt_limit low6
+    idt_base=$(grep -m 1 'IDT=' "$out.clean" | awk '{ print $2 }')
+    idt_limit=$(grep -m 1 'IDT=' "$out.clean" | awk '{ print $3 }')
+    low6=$(printf '%s' "$sym" | sed 's/.*\(......\)$/\1/')
+
+    case "$idt_base" in
+        ffffffff*"$low6") idt_ok=1 ;;
+        *) idt_ok=0 ;;
+    esac
+
+    # limit 0x0fff is 256 entries of 16 bytes minus one, the value the reference
+    # sheet fixes; anything else means the descriptor was built with a wrong size
+    if [ "$idt_ok" -eq 1 ] && [ "$idt_limit" = "00000fff" ]; then
+        pass "F-007 IDTR base 0x$idt_base limit 0x$idt_limit, higher half, 256 entries"
+    else
+        fail "F-007 IDTR wrong: base 0x$idt_base limit 0x$idt_limit"
+    fi
+
+    local entry
+    entry=$(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | head -n 1)
+    if [ "$entry" = "0000000000000000" ]; then
+        pass "F-007 first entry still empty, the stubs belong to F-025"
+    else
+        fail "F-007 idt64[0] is not zero: 0x$entry"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -526,7 +601,8 @@ case "${1:-all}" in
     F-004|f004) unit_f004 ;;
     F-005|f005) unit_f005 ;;
     F-006|f006) unit_f006 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006 ;;
+    F-007|f007) unit_f007 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

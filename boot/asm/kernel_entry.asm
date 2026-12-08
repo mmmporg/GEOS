@@ -16,6 +16,8 @@ global kernel_stack_top
 extern kernel_main
 extern load_gdt
 extern boot_gdt_descriptor
+extern load_idt
+extern boot_idt_descriptor
 
 section .text
 kernel_entry:
@@ -39,6 +41,11 @@ kernel_entry:
     ; its higher half alias, which revalidates every descriptor in use
     lea rdi, [rel boot_gdt_descriptor]
     call load_gdt
+
+    ; the interrupt table is loaded before any code that can fault, with the same
+    ; higher half alias. Its entries are still empty, F-025 fills them.
+    lea rdi, [rel boot_idt_descriptor]
+    call load_idt
 
     mov rdi, rbx
     call kernel_main
