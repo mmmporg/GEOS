@@ -34,6 +34,15 @@ global sw_magic
 extern switch_to
 
 section .bss
+; markers first, then the contexts, then the stacks. A stack top is an address the
+; switch writes to, so nothing else may live there: ordering the block this way
+; keeps every write inside the stack that owns it.
+align 8
+sw_mark_a1:   resq 1
+sw_mark_a2:   resq 1
+sw_mark_b1:   resq 1
+sw_magic:     resq 1
+
 align 16
 sw_ctx_boot:  resb CTX_SIZE
 sw_ctx_a:     resb CTX_SIZE
@@ -45,12 +54,6 @@ sw_stack_a_top:
 align 16
 sw_stack_b:   resb 4096
 sw_stack_b_top:
-
-align 8
-sw_mark_a1:   resq 1
-sw_mark_a2:   resq 1
-sw_mark_b1:   resq 1
-sw_magic:     resq 1
 
 section .text
 bits 64
@@ -97,7 +100,10 @@ thread_b:
 demo_switch_run:
     ; a hand built context is nothing but a stack top and an entry point, the rest
     ; of the structure is what a later unit (thread_create) will fill
+    ; the topmost word of the stack is reserved: switch_to writes the entry point
+    ; there before its ret, so RSP must point at it and not above it
     lea rax, [rel sw_stack_a_top]
+    sub rax, 8
     lea rdx, [rel sw_ctx_a]
     mov [rdx + CTX_RSP], rax
     lea rax, [rel thread_a]
@@ -106,6 +112,7 @@ demo_switch_run:
     mov [rdx + CTX_R15], rax
 
     lea rax, [rel sw_stack_b_top]
+    sub rax, 8
     lea rdx, [rel sw_ctx_b]
     mov [rdx + CTX_RSP], rax
     lea rax, [rel thread_b]
