@@ -27,6 +27,10 @@ extern tss64
 extern enter_ring3_iretq
 %endif
 
+%ifdef SYSCALL_DEMO
+extern demo_syscall_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -87,6 +91,13 @@ kernel_entry:
     mov rdi, 0x0000000000400000
     mov rsi, 0x00007FFFFFFFFFF0
     call enter_ring3_iretq
+    hlt
+%endif
+
+%ifdef SYSCALL_DEMO
+    ; test build only: the gate is exercised for real, a user stub issues SYSCALL
+    ; and comes back through SYSRET. Like the transition above, it never returns
+    call demo_syscall_run
     hlt
 %endif
 

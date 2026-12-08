@@ -742,6 +742,105 @@ unit_f009() {
     fi
 }
 
+# F-010 syscall_entry_asm
+# test_f010_encoding: the gate swaps GS first, parks the user RSP in cpu_local,
+#   pushes the nine frame fields so that memory order matches syscall_frame_t,
+#   keeps RCX and R11 for sysret and ends on o64 sysret after the second swapgs
+# test_f010_roundtrip: a SYSCALL_DEMO image runs a stub at CPL 3, the gate answers,
+#   SYSRET brings it back and the stub writes its magic. The frame is real only if
+#   the return actually happens, so the magic is read out of guest memory
+unit_f010() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "syscall_entry_asm" { print $2; exit }')
+    if [ -z "$sym" ] || [ -z "$(readelf -sW "$ELF" | awk '$8 == "syscall_dispatch" { print $2; exit }')" ]; then
+        fail "F-010 syscall_entry_asm or syscall_dispatch absent from the image"
+        return
+    fi
+
+    # 72 bytes of frame plus the 8 of the out slot, 0x50, the add that drops them
+    # must be there, otherwise the struct and the assembly have drifted apart
+    local dis
+    dis=$(objdump -d --start-address=$((0x$sym)) --stop-address=$((0x$sym + 0x140)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+
+    local swapgs sysret add80 lstar
+    swapgs=$(printf '%s\n' "$dis" | grep -c 'swapgs')
+    sysret=$(printf '%s\n' "$dis" | grep -c 'sysret')
+    add80=$(printf '%s\n' "$dis" | grep -c 'add *\$0x50,%rsp')
+    lstar=$(printf '%s\n' "$dis" | grep -c 'call')
+
+    # the nine pushes must come out in reverse field order, that is what makes the
+    # lowest address of the frame hold the syscall number
+    local order
+    order=$(printf '%s\n' "$dis" | grep -o 'push *%r[a-z0-9]*' | sed 's/.*%//' | tr '\n' ' ')
+    if [ "$order" = "r11 rcx r9 r8 r10 rdx rsi rdi rax " ] && [ "$swapgs" -ge 2 ] \
+        && [ "$sysret" -ge 1 ] && [ "$add80" -ge 1 ] && [ "$lstar" -ge 1 ]; then
+        pass "F-010 frame rax last so number sits at offset 0, swapgs twice, o64 sysret"
+    else
+        fail "F-010 encoding wrong: pushes=[$order] swapgs=$swapgs sysret=$sysret add80=$add80 call=$lstar"
+    fi
+
+    if grep -q 'syscall_frame_t must stay 72 bytes' \
+        "$ROOT/kernel/arch/x86_64/syscall/include/syscall_gateway.h"; then
+        pass "F-010 syscall_frame_t frozen at 72 bytes by a static assertion"
+    else
+        fail "F-010 static assertion on syscall_frame_t size is missing"
+    fi
+
+    # dedicated build tree, this variant leaves the kernel through iretq and never
+    # calls kernel_main, so it must not replace the image the other units inspect
+    local demo=build/syscall_demo
+    rm -rf "$demo"
+    if ! make SYSCALL_DEMO=1 BUILD="$demo" iso > "$BUILD/f010_build.log" 2>&1; then
+        fail "F-010 demo image did not build, see $BUILD/f010_build.log"
+        return
+    fi
+
+    local local_sym
+    local_sym=$(readelf -sW "$demo/geos.elf" | awk '$8 == "demo_cpu_local" { print $2; exit }')
+    if [ -z "$local_sym" ]; then
+        fail "F-010 demo_cpu_local absent from the demo image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f010.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'xp /1xg 0x10000f00\n'
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$local_sym + 8))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local magic user_rsp
+    magic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    user_rsp=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 2p)
+
+    if [ "$magic" = "00000000600dcafe" ]; then
+        pass "F-010 SYSCALL answered and SYSRET returned to the stub, magic 0x600dcafe"
+    else
+        fail "F-010 no return to CPL 3, magic at 0x10000f00 is 0x$magic"
+    fi
+
+    # the gate must have parked the user stack before switching, 0x10080000 is the
+    # value the demo handed to iretq
+    if [ "$user_rsp" = "0000000010080000" ]; then
+        pass "F-010 user RSP saved in cpu_local.user_rsp_scratch"
+    else
+        fail "F-010 cpu_local.user_rsp_scratch is 0x$user_rsp, expected 0x10080000"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -752,7 +851,8 @@ case "${1:-all}" in
     F-007|f007) unit_f007 ;;
     F-008|f008) unit_f008 ;;
     F-009|f009) unit_f009 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009 ;;
+    F-010|f010) unit_f010 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

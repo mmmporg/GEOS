@@ -15,7 +15,8 @@ OBJCOPY := $(CROSS)objcopy
 BUILD := build
 
 # header search paths, abi/ is the only directory shared by kernel and engine
-INCLUDES := -Iabi -Ikernel/include -Ilib/geosrt/include
+INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/syscall/include \
+            -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
@@ -29,6 +30,9 @@ ASFLAGS  := -f elf64 -g -F dwarf
 # test only switch: builds an image that reaches Ring 3 instead of kernel_main,
 # since the transition never returns. Never set for a real image.
 ASFLAGS  += $(if $(RING3_DEMO),-DRING3_DEMO)
+# test only switch: builds an image whose user stub issues a real SYSCALL and is
+# returned by SYSRET, the gate cannot be reached otherwise before F-045/F-025
+ASFLAGS  += $(if $(SYSCALL_DEMO),-DSYSCALL_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
