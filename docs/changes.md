@@ -224,3 +224,31 @@ Contract notes:
 - One test bug, in the test only: `RSP` was read from the `RIP=` line, which does
   not carry it, so the value came out as `RIP=ffffffff801010a7`. The register
   line holding `RSP=` is now the one matched.
+
+## F-007 - load_idt
+
+Scope: get the interrupt descriptor register out of its reset state and make the
+table it points at observable. No entry is installed here: the 256 stubs are
+F-025, and an entry pointing nowhere would just replace one fault with another.
+
+- `boot/asm/isr_stubs.asm` - new. `load_idt` is `lidt [rdi]` and `ret`, nothing
+  else in System V. `idt64` reserves 256 entries of 16 bytes in `.bss`, page
+  aligned; `boot_idt_descriptor` is the 10 byte `idtr_t` of the sheet, limit
+  computed from the two labels, base the higher half alias.
+- `boot/asm/kernel_entry.asm` - `load_idt` is called right after `load_gdt`, so
+  every later instruction runs with a valid IDTR instead of limit 0.
+- `tests/unit_test.sh` - `unit_f007`. `idt64` present and page aligned, `IDTR`
+  base in the higher half on the alias of that symbol with limit `0x0fff`, and
+  entry 0 still zero.
+
+Contract notes:
+
+- Loading an empty table weakens nothing: with limit 0 any exception is already a
+  triple fault, and 256 entries at present=0 give exactly the same. What changes
+  is that the register now holds a known base, so F-025 only writes entries and
+  re-issues `lidt`.
+- The limit comes from the two labels and not from a hardcoded `0x0fff`: if the
+  entry count ever moves, the descriptor follows, and the test then fails on the
+  limit instead of hiding the drift.
+- `idt64` lands at `0x107000`, which pushes the kernel stack to `0x10c000`. Both
+  stay inside the 1 GiB huge page mapped by the boot tables.

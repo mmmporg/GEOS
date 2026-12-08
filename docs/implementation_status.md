@@ -12,6 +12,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-004 | `enable_long_mode` | `boot/asm/paging.asm` | `tests/unit_test.sh F-004` | green |
 | F-005 | `load_gdt` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-005` | green |
 | F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | `tests/unit_test.sh F-006` | green |
+| F-007 | `load_idt` | `boot/asm/isr_stubs.asm` | `tests/unit_test.sh F-007` | green |
 
 ## Working environment
 
@@ -52,7 +53,7 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-007 and beyond, nothing written.
+Not yet verified: F-008 and beyond, nothing written.
 
 ## Notes on F-003
 
@@ -107,3 +108,8 @@ Known architectural debt, stated so it is not lost: the image is still linked at
 map. Before the identity map is dropped, `boot/linker.ld` must split VMA (high)
 from LMA (1 MiB) and a low trampoline must become the ELF entry point, because
 GRUB jumps to `e_entry` in 32-bit mode with paging off.
+
+F-007 loads the IDTR on `0xffffffff80107000` with limit `0x0fff`, the alias of
+`idt64`, a page aligned 4 KiB reserve in `.bss`. The entries stay empty on
+purpose: `idt_init` (F-025) installs the stubs, this unit proves the register is
+set and the storage is exactly where the descriptor says.
