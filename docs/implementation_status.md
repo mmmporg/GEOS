@@ -15,6 +15,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-007 | `load_idt` | `boot/asm/isr_stubs.asm` | `tests/unit_test.sh F-007` | green |
 | F-008 | `load_tr` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-008` | green |
 | F-009 | `enter_ring3_iretq` | `boot/asm/transition.asm` | `tests/unit_test.sh F-009` | green |
+| F-010 | `syscall_entry_asm` | `boot/asm/transition.asm` | `tests/unit_test.sh F-010` | green |
 
 ## Working environment
 
@@ -55,7 +56,45 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-010 and beyond, nothing written.
+Not yet verified: F-011 and beyond, nothing written.
+
+## Notes on F-010
+
+The gate is the only place where the two privilege levels meet, so its frame is
+frozen by a static assertion: nine 64-bit fields, `number` from RAX first, then
+`arg0..arg5` from RDI/RSI/RDX/R10/R8/R9, then the two registers SYSCALL saves
+itself, RCX and R11. 72 bytes. The user RSP is deliberately not a field: it is
+not a SYSCALL register, it is parked in `cpu_local.user_rsp_scratch` (offset 8)
+before the stack is switched.
+
+Three details decide whether the round trip survives:
+
+- The nine pushes go out in reverse field order, so `number` lands at offset 0
+  and the memory layout is the struct layout. Reading the frame from C costs
+  nothing, no copy, no repacking.
+- One word is reserved below the stack pointer before the frame is pushed. The
+  kernel stack carries no ABI guarantee and `syscall_dispatch` is C, so the frame
+  handed over must be 16-byte aligned; the out value lives in that word, right
+  above the frame, and the epilogue drops 72 + 8 in a single `add`.
+- SYSRET cannot return to Ring 0. Its CS is `STAR[63:48] + 16` and its SS is
+  `+ 8`, so the classic `0xFFF8` trick yields SS = 0 and a `#GP`. The test
+  therefore cannot call the gate from the kernel; it has to leave for CPL 3
+  first, which is why `SYSCALL_DEMO=1` exists.
+
+The demo harness opens exactly one 2 MiB frame, `0x10000000`, and sets U/S on the
+PML4 entry, the PDPT entry and that single PDE. Only that frame becomes
+reachable from Ring 3; the rest of the identity window stays supervisor only.
+The CPL 3 stub, eleven bytes, is copied there at run time, issues a SYSCALL with
+RAX = 0, and after the return writes `0x600DCAFE` at `0x10000F00`. The test reads
+that word back with `xp`, plus `cpu_local.user_rsp_scratch` which must hold
+`0x10080000`. The magic is the proof: it can only appear if SYSRET really
+returned to CPL 3, at the RIP and with the RFLAGS the frame carried.
+
+`syscall_dispatch` is a stub on purpose. It answers `GEO_E_NOSYS` and zeros the
+out slot; the handler table, the bounds check and the per-number dispatch are
+F-084, and `syscall_init` writing STAR/LSTAR/FMASK is F-082. The demo writes
+those MSRs itself for now, in `boot/asm/demo_syscall.asm`, which is the only file
+that knows the gate needs them.
 
 ## Notes on F-003
 

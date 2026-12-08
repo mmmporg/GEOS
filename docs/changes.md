@@ -333,3 +333,67 @@ Contract notes:
 - The demo build is a separate tree on purpose. A test variant that replaced the
   default image would leave F-001 to F-008 asserting against a kernel that never
   reaches `kernel_main`.
+## F-010 - syscall_entry_asm
+
+Files: `boot/asm/transition.asm`, `boot/asm/cpu_offsets.inc`,
+`boot/asm/demo_syscall.asm`, `kernel/arch/x86_64/syscall/syscall_gateway.c`,
+`kernel/arch/x86_64/syscall/include/syscall_gateway.h`, `boot/asm/kernel_entry.asm`,
+`Makefile`, `tests/unit_test.sh`.
+
+What it does: LSTAR entry. `swapgs` first, because cpu_local is only reachable
+through the kernel GS base and the CPU has just come in on the user one. The user
+RSP is written to `[gs:CPU_USER_RSP]` and RSP takes `[gs:CPU_KERNEL_RSP]`, so the
+dispatch runs on the kernel stack. Then the nine frame words are pushed in
+reverse field order, `syscall_dispatch` is called with the frame and a slot for
+the out value, RCX and R11 are reloaded from the frame, the user RSP and the user
+GS base are restored and `o64 sysret` returns.
+
+Contract notes:
+
+- The frame is `syscall_frame_t`, 72 bytes, and the header carries
+  `_Static_assert(sizeof(syscall_frame_t) == 72)`. The assembly defines
+  `FRAME_USER_RIP 56`, `FRAME_USER_RFLAGS 64`, `FRAME_SIZE 72` next to it, so a
+  future field reorder breaks one of the two loudly instead of silently.
+- The push order is the whole point: rax last, so `number` sits at offset 0 and
+  the memory image of the pushed words is byte for byte the struct. No copy is
+  needed between the gate and C.
+- One extra word is reserved under the stack pointer before the frame. Nine
+  pushes leave RSP at 8 mod 16; the word restores the alignment the C ABI
+  requires and holds the out value at `rsp + 72`. The epilogue drops 80.
+- `and rsp, -16` comes right after loading the kernel RSP. The kernel stack is
+  built from `resb` blocks and nothing guarantees its alignment at the moment a
+  syscall lands.
+- `swapgs` appears twice and both are needed: the first turns the user GS base
+  into the kernel one on entry, the second restores it on the way out. The order
+  in the epilogue matters, the kernel RSP has to come out of `[gs:...]` before
+  the swap.
+- `syscall_dispatch` is a stub that answers `GEO_E_NOSYS` and zeroes the out
+  slot. Its final signature is already the sheet's, so F-084 fills the body
+  without touching the gate. `syscall_init` (F-082) is declared here and does not
+  exist yet.
+
+Testing: two checks. The encoding one disassembles the gate and asserts the push
+sequence `r11 rcx r9 r8 r10 rdx rsi rdi rax`, two `swapgs`, one `call`, one
+`sysret` and the `add $0x50,%rsp`. The behavioural one builds a separate tree
+with `SYSCALL_DEMO=1`, which is the only way to test a SYSRET return: the gate
+cannot be entered from Ring 0, since SYSRET builds CS as `STAR[63:48] + 16` and
+SS as `+ 8`, and the classic `0xFFF8` value gives SS = 0, a `#GP`.
+
+The harness opens one 2 MiB frame at `0x10000000` with U/S set on the PML4 entry,
+the PDPT entry and that one PDE, builds a `cpu_local` and a kernel stack, writes
+KERNEL_GS_BASE / GS_BASE in the mirrored order the double swap needs, STAR as
+`0x0010000008000000`, LSTAR to the gate alias, FMASK `0x600`, sets EFER.SCE,
+copies an eleven-byte stub into the user frame and drops to CPL 3 through
+`enter_ring3_iretq`. The stub issues SYSCALL with RAX = 0 and, after the return,
+writes `0x600DCAFE` at `0x10000F00`. The test reads it back with `xp` and also
+reads `cpu_local + 8`, which must hold the user stack top `0x10080000`.
+
+Result: `[ PASS ] F-010 SYSCALL answered and SYSRET returned to the stub, magic
+0x600dcafe` and `[ PASS ] F-010 user RSP saved in cpu_local.user_rsp_scratch`.
+Global suite green, F-001 to F-010.
+
+Two paths were ruled out before writing this. SYSRET back to Ring 0 is
+impossible, so a same-ring test of the gate cannot exist. And `0x40000000` cannot
+serve as the user page: it falls outside the 0..1 GiB window the identity
+mapping covers, at PDE index 512, so the harness would have to build a new page
+directory for nothing.
