@@ -20,6 +20,9 @@ extern load_idt
 extern boot_idt_descriptor
 extern load_tr
 
+extern gdt64
+extern tss64
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -49,7 +52,27 @@ kernel_entry:
     call load_idt
 
     ; the task register points at the TSS descriptor of index 5, so RSP0 and the
-    ; IST slots are addressable before any Ring 3 transition of F-009
+    ; IST slots are addressable before any Ring 3 transition of F-009. That
+    ; descriptor needs the base of tss64, a link time value, so the four base
+    ; fields and the type byte are written here first: limit 0x67 covers the 104
+    ; bytes of tss64_t, access 0x89 is a present available 64-bit TSS at DPL 0,
+    ; granularity 0 keeps byte granularity as the sheet requires.
+    mov rdi, gdt64 + 0x28
+    mov word [rdi], 0x0067
+    mov rax, tss64
+    mov rcx, KERNEL_VIRT_BASE
+    add rax, rcx
+    mov [rdi + 2], ax
+    shr rax, 16
+    mov [rdi + 4], al
+    shr rax, 8
+    mov [rdi + 7], al
+    shr rax, 8
+    mov [rdi + 8], eax
+    mov byte [rdi + 5], 0x89
+    mov byte [rdi + 6], 0x00
+    mov dword [rdi + 12], 0
+
     call load_tr
 
     mov rdi, rbx

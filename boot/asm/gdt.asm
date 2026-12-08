@@ -1,11 +1,15 @@
 ; GEOS descriptor table.
 ; F-005 load_gdt, the table used from Long Mode onwards, and the reload of every
 ; segment register from it.
+; F-008 load_tr, plus the TSS the task register points at.
 
 %include "boot/asm/gdt_selectors.inc"
 %include "boot/asm/mem.inc"
 
-section .rodata
+; the table lives in .data and not in .rodata: F-008 writes the TSS descriptor
+; into slots 5 and 6 at boot, and F-021 rebuilds the whole table in C. With
+; CR0.WP set, a read only page would fault on that first store.
+section .data
 align 8
 global gdt64
 gdt64:
@@ -19,17 +23,15 @@ gdt64:
     dq 0x00C0F2000000FFFF
     ; index 4 USER_CS, ring 3 code, access 0xfa, granularity 0x20: L=1
     dq 0x00A0FA000000FFFF
-    ; index 5 and 6, the 16 byte TSS descriptor of F-008. Limit 0x67 is the 104
-    ; byte tss64_t minus one, byte granularity, base the higher half alias.
-    dw 0x0067
-    dw ((tss64 + KERNEL_VIRT_BASE) & 0xFFFF)
-    db (((tss64 + KERNEL_VIRT_BASE) >> 16) & 0xFF)
-    db 0x89                                  ; present, DPL 0, available 64-bit TSS
-    db 0x00                                  ; G=0, limit 19:16 = 0
-    db (((tss64 + KERNEL_VIRT_BASE) >> 24) & 0xFF)
-    dd ((tss64 + KERNEL_VIRT_BASE) >> 32)
+    ; index 5 and 6, the 16 byte TSS descriptor. Its base only exists at link
+    ; time and NASM cannot shift a relocatable symbol, so the slot is written at
+    ; boot by kernel_entry right before ltr. tss_init (F-022) owns the C version.
+    dq 0x0000000000000000
+    dq 0x0000000000000000
 gdt64_end:
 
+section .rodata
+align 8
 ; six byte pointer, read by the 32-bit lgdt of enable_long_mode where a 64-bit
 ; base does not fit
 global boot_gdt_pointer32
@@ -84,8 +86,9 @@ load_gdt:
 
 global load_tr
 ; void load_tr(void)
-; F-008. ltr is only legal at CPL 0 with a present descriptor of type 0x9 in the
-; GDT, so a wrong selector faults here and not on the first Ring 3 entry.
+; F-008. ltr is only legal at CPL 0 and needs a present descriptor of type 0x9
+; already in the slots the selector names, so a mismatch faults here, at boot,
+; instead of on the first Ring 3 entry.
 load_tr:
     mov ax, TSS_SEL
     ltr ax
