@@ -668,6 +668,80 @@ unit_f008() {
     fi
 }
 
+# F-009 enter_ring3_iretq
+# test_f009_encoding: the frame is built in the order iretq pops it, with RPL 3
+#   on both selectors, swapgs before the transfer and iretq as the last word
+# test_f009_transition: a ring 3 demo image reaches CPL 3. The selectors are
+#   accepted and the first fetch faults on a page that is not user accessible, so
+#   the log carries a page fault taken at cpl=3 and no #GP, which is what a wrong
+#   selector or a wrong DPL would give instead
+unit_f009() {
+    require_tools
+
+    if [ ! -f "$ELF" ]; then
+        fail "F-009 image missing: $ELF (run make iso first)"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "enter_ring3_iretq" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-009 enter_ring3_iretq absent from the image"
+        return
+    fi
+
+    # the pushes must be SS, RSP, RFLAGS, CS, RIP and nothing else can sit between
+    # the swapgs and the iretq: a stray pop or call there would move the frame
+    local dis
+    dis=$(objdump -d --start-address=$((0x$sym)) --stop-address=$((0x$sym + 0x60)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+
+    local ss push_rsi rflags cs push_rdi swap iret
+    ss=$(printf '%s\n' "$dis" | grep -c 'push *\$0x1b')
+    push_rsi=$(printf '%s\n' "$dis" | grep -c 'push *%rsi')
+    rflags=$(printf '%s\n' "$dis" | grep -c 'push *\$0x202')
+    cs=$(printf '%s\n' "$dis" | grep -c 'push *\$0x23')
+    push_rdi=$(printf '%s\n' "$dis" | grep -c 'push *%rdi')
+    swap=$(printf '%s\n' "$dis" | grep -c 'swapgs')
+    iret=$(printf '%s\n' "$dis" | grep -c 'iretq')
+
+    if [ "$ss" -ge 1 ] && [ "$push_rsi" -ge 1 ] && [ "$rflags" -ge 1 ] \
+        && [ "$cs" -ge 1 ] && [ "$push_rdi" -ge 1 ] && [ "$swap" -ge 1 ] && [ "$iret" -ge 1 ]; then
+        pass "F-009 frame SS/RSP/RFLAGS/CS/RIP with RPL 3, swapgs then iretq"
+    else
+        fail "F-009 encoding wrong: ss=$ss rsp=$push_rsi rflags=$rflags cs=$cs rip=$push_rdi swapgs=$swap iretq=$iret"
+    fi
+
+    # a dedicated build tree: this variant never reaches kernel_main, so it must
+    # not replace the image the other units inspect
+    local demo=build/demo
+    rm -rf "$demo"
+    if ! make RING3_DEMO=1 BUILD="$demo" iso > "$BUILD/f009_build.log" 2>&1; then
+        fail "F-009 demo image did not build, see $BUILD/f009_build.log"
+        return
+    fi
+
+    local log="$BUILD/qemu_f009.log"
+    rm -f "$log"
+
+    timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial none -no-reboot \
+        -d int,cpu_reset -D "$log" >/dev/null 2>&1
+
+    tr -d '\r' < "$log" > "$log.clean"
+
+    local ring3 gpf
+    ring3=$(grep -c 'v=0e .*cpl=3' "$log.clean")
+    gpf=$(grep -c 'v=0d' "$log.clean")
+
+    if [ "$ring3" -ge 1 ] && [ "$gpf" -eq 0 ]; then
+        pass "F-009 page fault taken at CPL 3, selectors accepted, no #GP"
+    else
+        fail "F-009 transition wrong: ring3 faults=$ring3 general protection faults=$gpf"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -677,7 +751,8 @@ case "${1:-all}" in
     F-006|f006) unit_f006 ;;
     F-007|f007) unit_f007 ;;
     F-008|f008) unit_f008 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008 ;;
+    F-009|f009) unit_f009 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

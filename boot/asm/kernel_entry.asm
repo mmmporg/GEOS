@@ -23,6 +23,10 @@ extern load_tr
 extern gdt64
 extern tss64
 
+%ifdef RING3_DEMO
+extern enter_ring3_iretq
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -74,6 +78,17 @@ kernel_entry:
     mov dword [rdi + 12], 0
 
     call load_tr
+
+%ifdef RING3_DEMO
+    ; test build only, never part of the default image: the transition never
+    ; returns, so exercising it here replaces the call to kernel_main. Both
+    ; values are canonical and both pages are supervisor only, so the CPU must
+    ; accept the selectors and fault on the first fetch, at CPL 3.
+    mov rdi, 0x0000000000400000
+    mov rsi, 0x00007FFFFFFFFFF0
+    call enter_ring3_iretq
+    hlt
+%endif
 
     mov rdi, rbx
     call kernel_main

@@ -3,7 +3,9 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/build"
+# the build directory is an environment variable so a test variant can be staged
+# in its own tree without touching the default image
+BUILD="${BUILD:-$ROOT/build}"
 STAGE="$BUILD/iso"
 
 rm -rf "$STAGE"

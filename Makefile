@@ -26,6 +26,9 @@ CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
             -Wall -Wextra -Werror $(INCLUDES)
 ASFLAGS  := -f elf64 -g -F dwarf
+# test only switch: builds an image that reaches Ring 3 instead of kernel_main,
+# since the transition never returns. Never set for a real image.
+ASFLAGS  += $(if $(RING3_DEMO),-DRING3_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
@@ -69,7 +72,7 @@ $(BUILD)/geos.elf: $(OBJECTS) boot/linker.ld | $(BUILD)
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 
 iso: $(BUILD)/geos.elf
-	sh tools/build_iso.sh
+	BUILD="$(abspath $(BUILD))" sh tools/build_iso.sh
 
 check: all
 	sh tests/unit_test.sh all
