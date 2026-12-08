@@ -13,6 +13,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-005 | `load_gdt` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-005` | green |
 | F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | `tests/unit_test.sh F-006` | green |
 | F-007 | `load_idt` | `boot/asm/isr_stubs.asm` | `tests/unit_test.sh F-007` | green |
+| F-008 | `load_tr` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-008` | green |
 
 ## Working environment
 
@@ -53,7 +54,7 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-008 and beyond, nothing written.
+Not yet verified: F-009 and beyond, nothing written.
 
 ## Notes on F-003
 
@@ -113,3 +114,9 @@ F-007 loads the IDTR on `0xffffffff80107000` with limit `0x0fff`, the alias of
 `idt64`, a page aligned 4 KiB reserve in `.bss`. The entries stay empty on
 purpose: `idt_init` (F-025) installs the stubs, this unit proves the register is
 set and the storage is exactly where the descriptor says.
+
+F-008 loads the task register with `0028` on the alias of `tss64`, limit `0x67`
+(104 bytes), and sets `iopb_offset` to the limit so Ring 3 inherits no I/O port.
+The 16 byte descriptor is written into slots 5 and 6 of the GDT at boot, because
+its base is a link time value NASM cannot shift. `tss_init` (F-022) will own the
+per CPU version in C.

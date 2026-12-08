@@ -252,3 +252,43 @@ Contract notes:
   limit instead of hiding the drift.
 - `idt64` lands at `0x107000`, which pushes the kernel stack to `0x10c000`. Both
   stay inside the 1 GiB huge page mapped by the boot tables.
+
+## F-008 - load_tr
+
+Scope: put the task register on a real TSS so RSP0 and the IST slots exist before
+any Ring 3 transition, and give the CPU a TSS whose I/O bitmap refuses every port.
+
+- `boot/asm/gdt.asm` - `load_tr` is `mov ax, TSS_SEL; ltr ax; ret`. New `tss64`,
+  104 bytes in `.data`, zeroed except `iopb_offset = 104`. The GDT itself moves
+  from `.rodata` to `.data`: F-008 writes the TSS descriptor at boot and F-021
+  rebuilds the table in C, and with `CR0.WP` set a read only page faults on that
+  first store. Slots 5 and 6 stay sixteen zero bytes in the file.
+- `boot/asm/kernel_entry.asm` - builds the 16 byte descriptor of slots 5 and 6 in
+  place (limit `0x67`, access `0x89`, granularity `0`, base the alias of `tss64`,
+  four base fields written byte by byte), then calls `load_tr`.
+- `tests/unit_test.sh` - `unit_f008`. `TR=0028`, base on the alias of `tss64`,
+  limit `0x67`, and `iopb_offset` equal to the limit. `unit_f005` now expects GDT
+  limit `0x37` instead of `0x27`: seven slots, since the TSS descriptor occupies
+  two of them.
+
+Contract notes:
+
+- NASM cannot shift or mask a relocatable symbol, so the descriptor cannot be
+  emitted statically with a symbolic base: `&` and `>>` on a symbol are rejected
+  at assembly time. The base is therefore written at runtime, which is also what
+  F-022 does per CPU in C.
+- `iopb_offset = 104` is not cosmetic. A zeroed TSS leaves that field at 0, the
+  bitmap then starts at offset 0 inside the structure, and a 104 byte limit makes
+  every bit of it readable and zero: Ring 3 would be granted every I/O port. With
+  the offset at the limit the CPU treats the bitmap as absent and refuses all of
+  them. The field is set here rather than in F-022 because F-022 is a different
+  milestone and the gap would otherwise be invisible.
+- Moving the GDT to `.data` costs nothing at boot: the segment is R+W, already
+  loaded, and the descriptors themselves are unchanged. `.rodata` keeps content
+  through the two pointer structures, so the read only segment is still real.
+- `ltr` validates the descriptor and the privilege level, so a wrong selector
+  faults at `kernel_entry` and not on the first `iretq` into Ring 3.
+- One test bug, in the test only: the tail of the TSS was read as two qwords and
+  the last field of the dump line was taken, which is the second qword, always
+  zero. The first field is read now, and since the dump prints most significant
+  byte first the bitmap offset sits in the leading four hex digits.

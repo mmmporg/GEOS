@@ -653,11 +653,13 @@ unit_f008() {
     # bytes 96..103 hold the tail of the IST block, reserved3 and iopb_offset; the
     # last half word is the offset of the I/O bitmap and must be the limit itself
     local tail iopb
-    tail=$(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | head -n 1)
+    tail=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | head -n 1)
     if [ -z "$tail" ]; then
         fail "F-008 TSS tail not readable"
     else
-        iopb=$(printf '%s' "$tail" | sed 's/.*\(....\)$/\1/')
+        # the dump prints the qword most significant byte first, so the offset held
+        # at bytes 102:103 is what lands in the leading four digits
+        iopb=$(printf '%s' "$tail" | sed 's/^\(....\).*/\1/')
         if [ "$iopb" = "0068" ]; then
             pass "F-008 iopb_offset 0x0068, no I/O bitmap, Ring 3 has no port"
         else
