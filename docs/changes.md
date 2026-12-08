@@ -292,3 +292,44 @@ Contract notes:
   the last field of the dump line was taken, which is the second qword, always
   zero. The first field is read now, and since the dump prints most significant
   byte first the bitmap offset sits in the leading four hex digits.
+
+## F-009 - enter_ring3_iretq
+
+Scope: the only legal way down to Ring 3. `iretq` is the sole instruction that
+lowers the privilege level and reloads `CS` at once, so every later entry to user
+space ends here.
+
+- `boot/asm/transition.asm` - new. Pushes the frame in the order `iretq` pops it:
+  `SS = USER_DS | RPL_USER`, `RSP`, `RFLAGS = 0x202`, `CS = USER_CS | RPL_USER`,
+  `RIP`; then `swapgs` and `iretq`. Never returns.
+- `boot/asm/kernel_entry.asm` - the demo call lives behind `%ifdef RING3_DEMO`.
+  The transition does not return, so exercising it in the default image would make
+  every earlier unit's test unreachable.
+- `Makefile` - `RING3_DEMO=1` adds `-DRING3_DEMO` to the assembler flags, and the
+  `iso` rule now forwards the build directory to the script.
+- `tools/build_iso.sh` - `BUILD` becomes an environment override, so a variant can
+  be staged in `build/demo` without touching the default `build/geos.iso`.
+- `tests/unit_test.sh` - `unit_f009`. Two checks: the disassembled frame is the
+  five `push` of the sheet with RPL 3 on both selectors and `swapgs` right before
+  `iretq`; and a demo image booted with `-d int` produces `v=0e ... cpl=3` with no
+  `v=0d`.
+
+Contract notes:
+
+- The measured fault is the proof, and it is a strong one: the log reads
+  `v=0e e=0015 cpl=3 IP=0023:0000000000400000 SP=001b:00007ffffffffff0`. `e=0015`
+  is present, user mode, instruction fetch. `CS=0023` and `SS=001b` are the Ring 3
+  selectors with RPL 3, so the CPU validated them; a wrong selector or DPL would
+  have produced `v=0d` at CPL 0 instead. The fetch then faults on `0x400000`,
+  which is mapped in the identity window but not user accessible, so the fault is
+  an authorisation failure and not a missing page.
+- That #PF escalates: entry 14 of the IDT is still zero, so it becomes a `#DF`
+  (`v=08` at cpl=3) and then a triple fault. This is the expected state until
+  F-025 installs the stubs; the test deliberately asserts the fault and not a
+  return, because there is nothing to return to yet.
+- `swapgs` is executed with both GS bases still zero, so it is a no-op today. It is
+  placed before the `iretq` so the convention lives in one file: Ring 3 must never
+  inherit the kernel GS base, and F-019 gives that base a meaning.
+- The demo build is a separate tree on purpose. A test variant that replaced the
+  default image would leave F-001 to F-008 asserting against a kernel that never
+  reaches `kernel_main`.

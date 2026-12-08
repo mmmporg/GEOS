@@ -14,6 +14,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-006 | `kernel_entry_asm` | `boot/asm/kernel_entry.asm` | `tests/unit_test.sh F-006` | green |
 | F-007 | `load_idt` | `boot/asm/isr_stubs.asm` | `tests/unit_test.sh F-007` | green |
 | F-008 | `load_tr` | `boot/asm/gdt.asm` | `tests/unit_test.sh F-008` | green |
+| F-009 | `enter_ring3_iretq` | `boot/asm/transition.asm` | `tests/unit_test.sh F-009` | green |
 
 ## Working environment
 
@@ -54,7 +55,7 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-009 and beyond, nothing written.
+Not yet verified: F-010 and beyond, nothing written.
 
 ## Notes on F-003
 
@@ -120,3 +121,10 @@ F-008 loads the task register with `0028` on the alias of `tss64`, limit `0x67`
 The 16 byte descriptor is written into slots 5 and 6 of the GDT at boot, because
 its base is a link time value NASM cannot shift. `tss_init` (F-022) will own the
 per CPU version in C.
+
+F-009 is verified by a dedicated build variant (`make RING3_DEMO=1 BUILD=build/demo
+iso`): the machine reaches CPL 3 with `CS=0023` and `SS=001b`, then takes a page
+fault on `0x400000` with error code `0x15`, present but not user accessible. No
+`#GP` appears, which is what a wrong selector or DPL would have produced. Without
+IDT stubs (F-025) that fault escalates to a triple fault, which is the expected
+state and is what the test asserts.
