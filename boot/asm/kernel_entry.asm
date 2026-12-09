@@ -47,6 +47,10 @@ extern demo_tlb_run
 extern demo_serial_run
 %endif
 
+%ifdef WRITE_DEMO
+extern demo_write_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
