@@ -472,7 +472,10 @@ unit_f006() {
     # the depth of the frame at the halt point belongs to whatever kernel_main
     # does last, so the test only requires the stack to be inside its own page
     # and 16 byte aligned, not to sit at a fixed offset from the top
-    aligned=$((0x$rsp & 0xF))
+    # dash refuses a 64-bit hex literal in arithmetic, so the alignment is read
+    # off the last byte instead of the whole pointer
+    rsp_low=$(printf '%s' "$rsp" | sed 's/.*\(..\)$/\1/')
+    aligned=$((0x$rsp_low & 0xF))
     if [ "$rsp_high" -eq 1 ] && [ "$delta" -ge 0 ] && [ "$delta" -le 256 ] && [ "$aligned" -eq 0 ]; then
         pass "F-006 RSP=0x$rsp inside the kernel stack, higher half, 16 byte aligned"
     else
