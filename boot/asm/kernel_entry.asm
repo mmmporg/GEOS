@@ -130,6 +130,12 @@ kernel_entry:
     hlt
 %endif
 
+%ifdef SERIAL_DEMO
+    ; test build only: the UART is opened twice before the boot path opens it a
+    ; third time, the guard is the subject and this call returns
+    call demo_serial_run
+%endif
+
     mov rdi, rbx
     call kernel_main
 

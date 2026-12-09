@@ -17,7 +17,7 @@ BUILD := build
 # header search paths, abi/ is the only directory shared by kernel and engine
 INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ikernel/arch/x86_64/syscall/include -Ikernel/sched/include \
-            -Ilib/geosrt/include
+            -Ikernel/drivers/io/include -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
@@ -40,6 +40,8 @@ ASFLAGS  += $(if $(SWITCH_DEMO),-DSWITCH_DEMO)
 ASFLAGS  += $(if $(CR3_DEMO),-DCR3_DEMO)
 # test only switch: moves a hot translation and flushes it
 ASFLAGS  += $(if $(TLB_DEMO),-DTLB_DEMO)
+# test only switch: opens the UART twice before the boot path opens it again
+ASFLAGS  += $(if $(SERIAL_DEMO),-DSERIAL_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

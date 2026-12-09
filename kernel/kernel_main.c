@@ -13,6 +13,7 @@
  * are readable by the unit test, and the index moves forward unit by unit. */
 
 #include "kernel/kernel_main.h"
+#include "serial.h"
 
 /* physical address handed over by GRUB, still reachable through the identity
  * map, read by the stages that follow the handover */
@@ -66,6 +67,11 @@ static void boot_stop(uint32_t step, geos_status_t status)
 
 geos_status_t kernel_main(mb2_info_t *info)
 {
+    /* the trace channel is opened before the sequence, not inside it: a failure
+     * in step 0 has to be printable, and F-016 and F-038 will be the ones doing
+     * the printing */
+    serial_init(SERIAL_COM1);
+
     kernel_boot_info = info;
     kernel_boot_stopped_at = KERNEL_BOOT_STEP_COUNT;
     kernel_boot_stopped_name = 0;
