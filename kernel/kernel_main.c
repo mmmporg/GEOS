@@ -31,8 +31,15 @@ typedef struct {
 
 /* The eight steps, in the order of the boot sequence. The comment on each line
  * is the unit that will fill the slot; the pointer stays null until that unit
- * exists, and the sequence stops on it, which is the honest state of the tree. */
-static const boot_step_t boot_steps[KERNEL_BOOT_STEP_COUNT] = {
+ * exists, and the sequence stops on it, which is the honest state of the tree.
+ *
+ * The attribute used is deliberate: with every slot null the compiler can prove
+ * the content of the table and fold the whole walk into a single stop on step 0.
+ * That is correct but it erases the eight names from the image, and the order of
+ * those names is the contract of EF-01. So the table stays emitted even when the
+ * code generator no longer needs it. */
+static const boot_step_t boot_steps[KERNEL_BOOT_STEP_COUNT]
+    __attribute__((used)) = {
     { "mb2_relocate",  0 },  /* F-040 area: grub block copied into kernel memory */
     { "gdt_tss_init",  0 },  /* F-021 gdt_init then F-022 tss_init, RSP0 + ISTs */
     { "idt_init",      0 },  /* F-025: 256 gates, DPL 0, IST on 8 and 2 */
