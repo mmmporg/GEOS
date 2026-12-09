@@ -1286,6 +1286,131 @@ unit_f014() {
         fail "F-014 CPU not parked as expected: $hlt CS=$cs"
     fi
 }
+unit_f015() {
+    require_tools
+
+    local sym size
+    sym=$(readelf -sW "$ELF" | awk '$8 == "serial_init" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-015 serial_init absent from the image"
+        return
+    fi
+
+    size=$(readelf -sW "$ELF" | awk '$8 == "g_serial" { print $3; exit }')
+    if [ "$size" = "32" ]; then
+        pass "F-015 serial_port_t frozen at 32 bytes, the static assertion holds"
+    else
+        fail "F-015 g_serial is $size bytes, the contract froze 32"
+    fi
+
+    # the boot path opens the trace channel itself, before the first step: a
+    # failure in step 0 has to be printable by F-016 and F-038
+    local km
+    km=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
+    if objdump -d --start-address=$((0x$km)) --stop-address=$((0x$km + 0x100)) "$ELF" 2>/dev/null \
+        | grep -q '<serial_init>'; then
+        pass "F-015 kernel_main opens the trace channel before the boot sequence"
+    else
+        fail "F-015 kernel_main never calls serial_init"
+    fi
+
+    local demo=build/serial_demo
+    rm -rf "$demo"
+    if ! make SERIAL_DEMO=1 BUILD="$demo" iso > "$BUILD/f015_build.log" 2>&1; then
+        fail "F-015 demo image did not build, see $BUILD/f015_build.log"
+        return
+    fi
+
+    local magic serial
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "demo_serial_magic" { print $2; exit }')
+    serial=$(readelf -sW "$demo/geos.elf" | awk '$8 == "g_serial" { print $2; exit }')
+    if [ -z "$magic" ] || [ -z "$serial" ]; then
+        fail "F-015 demo markers absent from the demo image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f015.log"
+    rm -f "$out"
+
+    # the 16550 has to exist for the register readback to mean anything: an
+    # absent port answers 0xff through the monitor, so the device is kept with
+    # -serial null and only its backend is discarded
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$serial))
+        sleep 1
+        printf 'i /1xb 0x3fb\n'
+        sleep 1
+        printf 'i /1xb 0x3fc\n'
+        sleep 1
+        printf 'i /1xb 0x3f9\n'
+        sleep 1
+        printf 'i /1xb 0x3fd\n'
+        sleep 1
+        printf 'o /1xb 0x3fc 0x1f\n'
+        sleep 1
+        printf 'o /1xb 0x3f8 0x41\n'
+        sleep 1
+        printf 'i /1xb 0x3f8\n'
+        sleep 1
+        printf 'o /1xb 0x3fc 0x0b\n'
+        sleep 1
+        printf 'quit\n'
+    } | timeout 30 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial null -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local vmagic vserial
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    vserial=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 2p)
+
+    local ports lcr mcr ier lsr back
+    ports=$(sed -n 's/^portb\[0x[0-9a-f]*\] = 0x\([0-9a-f]*\)$/\1/p' "$out.clean")
+    lcr=$(printf '%s\n' "$ports" | sed -n 1p)
+    mcr=$(printf '%s\n' "$ports" | sed -n 2p)
+    ier=$(printf '%s\n' "$ports" | sed -n 3p)
+    lsr=$(printf '%s\n' "$ports" | sed -n 4p)
+    back=$(printf '%s\n' "$ports" | sed -n 5p)
+
+    # three calls to serial_init: the guard must leave the frame format alone and
+    # must not leave DLAB set behind, which would answer 0x83 here
+    if [ "$lcr" = "03" ] && [ "$mcr" = "0b" ] && [ "$ier" = "00" ]; then
+        pass "F-015 8N1 in LCR, DTR/RTS/OUT2 in MCR, interrupts off after three calls"
+    else
+        fail "F-015 registers wrong: LCR=0x$lcr MCR=0x$mcr IER=0x$ier"
+    fi
+
+    if [ -n "$lsr" ] && [ $((0x$lsr & 0x20)) -ne 0 ]; then
+        pass "F-015 LSR reports the transmitter empty, the polling writer can start"
+    else
+        fail "F-015 LSR says the transmitter is busy: 0x$lsr"
+    fi
+
+    # loopback: the byte written to THR comes back on RBR, so the port behind
+    # 0x3F8 is a working 16550 and the divisor was accepted
+    if [ "$back" = "41" ]; then
+        pass "F-015 loopback returned the byte written to the data register"
+    else
+        fail "F-015 loopback returned 0x$back instead of 0x41"
+    fi
+
+    if [ "$vserial" = "00000000000103f8" ]; then
+        pass "F-015 g_serial records base 0x3f8 and initialized"
+    else
+        fail "F-015 g_serial reads 0x$vserial, expected base 0x3f8 then initialized"
+    fi
+
+    if [ "$vmagic" = "00000000600d5e12" ]; then
+        pass "F-015 the demo opened the port twice and handed over, magic 0x600d5e12"
+    else
+        fail "F-015 demo did not run, magic 0x$vmagic"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1301,7 +1426,8 @@ case "${1:-all}" in
     F-012|f012) unit_f012 ;;
     F-013|f013) unit_f013 ;;
     F-014|f014) unit_f014 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014 ;;
+    F-015|f015) unit_f015 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
