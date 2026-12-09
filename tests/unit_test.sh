@@ -1421,6 +1421,81 @@ unit_f015() {
         fail "F-015 demo did not run, magic 0x$vmagic"
     fi
 }
+# F-016 serial_write
+# test_f016_polls_lsr: the loop handed to the port waits on LSR.5 before each byte
+# test_f016_capture: a known line written before the boot path arrives on the
+#   serial backend byte for byte, and an empty string produces nothing
+unit_f016() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "serial_write" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-016 serial_write absent from the image"
+        return
+    fi
+
+    # the wait has to be visible in the instructions, not only in the source:
+    # a compiler that dropped the spin would still pass a source level check
+    local body
+    body=$(objdump -d "$ELF" 2>/dev/null | awk '/<serial_write>:/, /^$/' | head -60)
+    if printf '%s\n' "$body" | grep -qE '(^|[[:space:]])in[[:space:]]' \
+        && printf '%s\n' "$body" | grep -qE '\$?0x20' \
+        && printf '%s\n' "$body" | grep -qE '(^|[[:space:]])out[[:space:]]'; then
+        pass "F-016 the loop reads the status register, tests bit 5 and writes the data port"
+    else
+        fail "F-016 serial_write does not poll LSR.5 before handing over the byte"
+    fi
+
+    local demo=build/write_demo
+    rm -rf "$demo"
+    if ! make WRITE_DEMO=1 BUILD="$demo" iso > "$BUILD/f016_build.log" 2>&1; then
+        fail "F-016 demo image did not build, see $BUILD/f016_build.log"
+        return
+    fi
+
+    local magic
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "demo_write_magic" { print $2; exit }')
+    if [ -z "$magic" ]; then
+        fail "F-016 demo marker absent from the demo image"
+        return
+    fi
+
+    local cap="$BUILD/f016_serial.out"
+    local out="$BUILD/qemu_f016.log"
+    rm -f "$cap" "$out"
+
+    # the backend is a file here, not a discarding sink: the bytes are the
+    # subject, the monitor is only there to read the marker and to quit cleanly
+    # so that the file is flushed
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 30 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial "file:$cap" -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local vmagic
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+
+    if [ "$vmagic" = "00000000600d16ee" ]; then
+        pass "F-016 the writer returned and the demo handed over, magic 0x600d16ee"
+    else
+        fail "F-016 demo did not complete, magic 0x$vmagic"
+    fi
+
+    # exactly the line, nothing more: the empty string after it must have
+    # written no byte, and the trailing carriage return is the caller's
+    if [ -f "$cap" ] && printf 'GEOS F-016 serial_write\r\n' | cmp -s - "$cap"; then
+        pass "F-016 the captured stream is the line written, empty string wrote nothing"
+    else
+        fail "F-016 captured stream differs: $(od -An -c "$cap" 2>/dev/null | head -3 | tr '\n' ' ')"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1437,7 +1512,8 @@ case "${1:-all}" in
     F-013|f013) unit_f013 ;;
     F-014|f014) unit_f014 ;;
     F-015|f015) unit_f015 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015 ;;
+    F-016|f016) unit_f016 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
