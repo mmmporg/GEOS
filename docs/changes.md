@@ -532,3 +532,63 @@ First attempt failed with a triple fault: the shadow frame was `0x10100000`, who
 bit 20 lies in the reserved field 12:20 of a 2 MiB PDE. The bad entry was accepted
 at write time and faulted at the next access (`e=0009`, RSVD, CPL 0). Fixed to
 `0x10200000`. Any 2 MiB frame in this project has to be 2 MiB aligned.
+
+## F-014 - kernel_main orchestrates the eight steps of EF-01
+
+Files: `kernel/kernel_main.c` (replaces the F-006 stub),
+`kernel/include/kernel/kernel_main.h`, `tests/unit_test.sh` (`unit_f014`).
+
+What it does: `geos_status_t kernel_main(mb2_info_t*)`. It stores the multiboot2
+block, then walks a table of eight steps in the order of the boot sequence,
+calling each one and propagating its status. The first non-zero status, or the
+first step whose unit does not exist yet, stops the sequence: the index, the name
+and the status of that step are published in three globals and the CPU is parked
+with `cli; hlt`.
+
+The eight steps, in this order and no other: `mb2_relocate` (the block is read by
+everything that follows), `gdt_tss_init` (F-021 then F-022, `RSP0` and the ISTs),
+`idt_init` (F-025), `pmm_init` (F-040), `vmm_init` (F-045), `acpi_init` (F-036,
+the LAPIC base comes from the MADT), `lapic_init` (SVR and TSC against the PIT),
+`syscall_init` (F-082, the gate to Ring 3).
+
+A null slot is not a gap to be skipped: it stops the boot. The tree is walked one
+unit at a time, so most slots are empty today, and pretending otherwise would
+mean the kernel runs past stages that were never written. The index in
+`kernel_boot_stopped_at` is therefore the frontier of the project, readable from
+QEMU, and it moves by exactly one per unit.
+
+Contract notes:
+
+- `mb2_info_t` stays opaque. The layout is F-040's; F-014 only hands the pointer
+  along.
+- `kernel_boot_stopped_status` is `GEO_E_NOSYS` (-10) for an empty slot: the step
+  exists in the contract and has no implementation, which is the closest thing
+  the status set has to that meaning.
+- The sequence is interrupt-free by construction until `idt_init` lands.
+- `enter_ring3_iretq` is not one of the eight; it belongs to the engine phase,
+  after the ELF load (F-073, F-095).
+
+Testing: five assertions. The eight names must be in `.rodata` with strictly
+increasing offsets, which is EF-01's order read off the emitted image; `boot_steps[0]`
+must hold a null function pointer; the published index must be 0 with status
+`-10`; the published name must be the same pointer as `boot_steps[0].name` and the
+string behind it must read `mb2_relocate`; and the CPU must be parked with
+`HLT=1`, `CS=0008`.
+
+Result: five `[ PASS ]` for F-014. Global suite green, F-001 to F-014.
+
+Two real problems surfaced here, both worth keeping.
+
+The step table was originally not marked `used`. With all eight slots null, gcc
+proves the table at compile time, folds the whole walk into `boot_stop(0,
+GEO_E_NOSYS)` and deletes the eight name literals. The image booted correctly and
+the order of EF-01 — the entire point of the unit — had disappeared from it, so
+the static half of the test failed on an image that behaved. `__attribute__((used))`
+keeps the table emitted. A contract expressed as data has to survive optimisation.
+
+The test then read the wrong quadwords twice. `xp /2xg` prints both words on one
+line, so the dump indices shifted by one and every assertion compared its
+neighbour's value; and the second half of `mb2_relocate` was expected as
+`cate` followed by four zero bytes, but string literals are packed with no
+alignment, so the next name starts one byte after the terminator. One dump per
+value and the terminator read as its own byte fixed both.

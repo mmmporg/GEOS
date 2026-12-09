@@ -20,6 +20,13 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-012 | `read_cr3` / `write_cr3` | `boot/asm/cpu.asm` | `tests/unit_test.sh F-012` | green |
 | F-013 | `flush_tlb` | `boot/asm/cpu.asm` | `tests/unit_test.sh F-013` | green |
 
+## M1 - kernel core
+
+| Unit | Function | File | Test | State |
+| :--- | :--- | :--- | :--- | :--- |
+| F-014 | `kernel_main` | `kernel/kernel_main.c` | `tests/unit_test.sh F-014` | green |
+| F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | pending |
+
 ## Working environment
 
 The repository was created from the five reference documents only. No prior source
@@ -59,7 +66,59 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-014 and beyond, nothing written.
+Not yet verified: F-015 and beyond, nothing written.
+## Notes on F-014
+
+`kernel_main(mb2_info_t*)` walks a table of eight steps in the order of the boot
+sequence of the reference document, propagates the status of each one, and stops
+the CPU on the first failure with the step recorded. The order is the contract:
+multiboot2 is relocated first because everything after it reads it, the
+descriptor tables come before the first interrupt, the memory managers before
+anything that allocates, ACPI before the LAPIC because the LAPIC base comes from
+the MADT, and the syscall MSRs last because they are the gate to Ring 3.
+
+A step whose unit does not exist yet is a null pointer, and the sequence stops
+on it with `GEO_E_NOSYS`. That is the honest state of the tree rather than a
+formality: the boot never continues silently past a step that was never written,
+and the frontier is visible from outside. `kernel_boot_stopped_at`,
+`kernel_boot_stopped_name` and `kernel_boot_stopped_status` publish it, which is
+the only way a unit test can observe the sequence before the serial port exists
+(F-015). Each unit that lands fills its slot and moves the index by one; the
+unit test asserts the index and the name, so the frontier cannot drift unnoticed.
+
+Recording before halting is deliberate: F-038 replaces this with the real
+`panic()` (serial trace, log ring, NMI shootdown on SMP), and until then `hlt` in
+a loop is all the kernel can do. The three globals survive that replacement, they
+are the part the test depends on.
+
+The table is marked `used` because of a code generation trap found by the test.
+With every slot null, gcc proves the content of the table at compile time, folds
+the walk into a single stop on step 0, and drops the eight name literals from
+`.rodata`: the image was correct and the order of EF-01 had vanished from it.
+Keeping the table emitted preserves the only artefact that can be checked
+statically.
+
+Contract notes:
+
+- `mb2_info_t` stays opaque. Its layout belongs to F-040
+  (`kernel/mm/include/multiboot2.h`); F-014 hands the pointer along, it never
+  dereferences it.
+- The eight steps are the eight named stages of the boot sequence, not the eight
+  EF-01 clauses verbatim: `cli`/`cld`, the 8259 mask, paging, Long Mode and the
+  first GDT are already behind us when C runs (F-001 to F-005), so they are not
+  repeated. `gdt_tss_init` covers F-021 and F-022 because the TSS descriptor and
+  `RSP0` are one indivisible state for the CPU.
+- Nothing is loaded into an IDT yet (F-025), so the sequence is interrupt-free by
+  construction; the steps after `idt_init` may not assume that any more.
+- The call to `enter_ring3_iretq` is not one of the eight: it belongs to phase 3
+  of the sequence diagram, after the engine ELF is loaded (F-073 and F-095).
+
+Testing: `readelf -p .rodata` must show the eight names with strictly increasing
+offsets, which is the order of EF-01 read off the emitted image; QEMU must show
+`boot_steps[0]` with a null function pointer, the published index at 0, the
+published status at `-10`, the published name identical to `boot_steps[0].name`,
+and the string behind that pointer reading `mb2_relocate`; finally `HLT=1` with
+`CS=0008`, so the CPU is parked in Ring 0 and the sequence did not fall through.
 ## Notes on F-013
 
 `flush_tlb(uint16_t asid)` has two paths and they are not symmetrical. With
