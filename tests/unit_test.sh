@@ -1043,6 +1043,102 @@ unit_f012() {
     fi
 }
 
+# F-013 flush_tlb
+# test_f013_encoding: PCIDE is tested first, the CPUID feature bit is resolved once
+#   and cached, and the fallback really is a CR3 reload
+# test_f013_flush: a translation is planted in the TLB, the page directory entry is
+#   rewritten underneath it, and the same address is read three times. Before the
+#   flush the CPU must still answer from its cache, after the flush it must see the
+#   new frame. Neither read can be faked: only a real invalidation moves one
+unit_f013() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "flush_tlb" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-013 flush_tlb absent from the image"
+        return
+    fi
+
+    local dis
+    dis=$(objdump -d --start-address=$((0x$sym)) --stop-address=$((0x$sym + 0x100)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+
+    local pcide invpcid cpuid reload
+    pcide=$(printf '%s\n' "$dis" | grep -c 'bt *\$0x11,%rax')
+    invpcid=$(printf '%s\n' "$dis" | grep -c 'invpcid')
+    cpuid=$(printf '%s\n' "$dis" | grep -c 'cpuid')
+    reload=$(printf '%s\n' "$dis" | grep -c 'mov *%rax,%cr3')
+
+    if [ "$pcide" -ge 1 ] && [ "$invpcid" -ge 1 ] && [ "$cpuid" -ge 1 ] && [ "$reload" -ge 1 ]; then
+        pass "F-013 PCIDE tested, invpcid available, CR3 reload kept as the fallback"
+    else
+        fail "F-013 encoding wrong: pcide=$pcide invpcid=$invpcid cpuid=$cpuid reload=$reload"
+    fi
+
+    local demo=build/tlb_demo
+    rm -rf "$demo"
+    if ! make TLB_DEMO=1 BUILD="$demo" iso > "$BUILD/f013_build.log" 2>&1; then
+        fail "F-013 demo image did not build, see $BUILD/f013_build.log"
+        return
+    fi
+
+    local stale pre post restored magic
+    stale=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tlb_stale_read" { print $2; exit }')
+    pre=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tlb_pre_flush_read" { print $2; exit }')
+    post=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tlb_post_flush_read" { print $2; exit }')
+    restored=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tlb_restored_read" { print $2; exit }')
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tlb_magic" { print $2; exit }')
+    if [ -z "$stale" ] || [ -z "$pre" ] || [ -z "$post" ] || [ -z "$restored" ] || [ -z "$magic" ]; then
+        fail "F-013 demo markers absent from the demo image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f013.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$stale))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$pre))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$post))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$restored))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local vstale vpre vpost vrestored vmagic
+    vstale=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    vpre=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 2p)
+    vpost=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 3p)
+    vrestored=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 4p)
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 5p)
+
+    # the stale read is the evidence: without a flush the old frame still answers
+    if [ "$vstale" = "1111aaaa5555bbbb" ] && [ "$vpre" = "1111aaaa5555bbbb" ]; then
+        pass "F-013 translation stayed cached after the PDE rewrite, stale read confirmed"
+    else
+        fail "F-013 no stale read: first=0x$vstale before flush=0x$vpre"
+    fi
+
+    if [ "$vpost" = "2222cccc3333dddd" ] && [ "$vrestored" = "1111aaaa5555bbbb" ] \
+        && [ "$vmagic" = "00000000600d7b13" ]; then
+        pass "F-013 flush_tlb dropped the cached translation, new frame visible"
+    else
+        fail "F-013 flush wrong: after=0x$vpost restored=0x$vrestored magic=0x$vmagic"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1056,7 +1152,8 @@ case "${1:-all}" in
     F-010|f010) unit_f010 ;;
     F-011|f011) unit_f011 ;;
     F-012|f012) unit_f012 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012 ;;
+    F-013|f013) unit_f013 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

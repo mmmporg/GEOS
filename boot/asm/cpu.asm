@@ -30,4 +30,75 @@ write_cr3:
     mov cr3, rdi
     ret
 
+; F-013 flush_tlb
+; INVPCID needs both CR4.PCIDE and the CPUID feature bit, and the pair is checked
+; in that order: PCIDE is a register read, CPUID costs hundreds of cycles, so the
+; feature bit is resolved once and kept. 0 means unknown, 1 supported, 2 absent.
+
+section .bss
+align 4
+tlb_invpcid_support: resb 1
+
+section .text
+bits 64
+
+global flush_tlb
+; void flush_tlb(uint16_t asid)
+; Invalidate every translation of one address space. With PCIDE the tag is part of
+; CR3, so a single-context INVPCID touches exactly that space and leaves the others
+; alone; without it there is no tag to name, and reloading CR3 is both the correct
+; and the only answer. Reloading CR3 keeps global entries, which is what the kernel
+; window wants.
+flush_tlb:
+    and edi, 0x0FFF                     ; PCID is twelve bits
+
+    mov rax, cr4
+    bt rax, 17                          ; CR4.PCIDE
+    jnc .reload
+
+    cmp byte [rel tlb_invpcid_support], 0
+    jne .known
+    call .detect
+.known:
+    cmp byte [rel tlb_invpcid_support], 1
+    jne .reload
+
+    ; descriptor in the frame, PCID then linear address, zero means the whole space
+    sub rsp, 16
+    mov qword [rsp], rdi
+    mov qword [rsp + 8], 0
+    mov eax, 1                          ; 1 = single context
+    invpcid rax, [rsp]
+    add rsp, 16
+    ret
+
+.reload:
+    ; a write of CR3 with a value that differs only in the tag still drops the non
+    ; global entries of the old tag, so reading and writing back is enough
+    mov rax, cr3
+    mov cr3, rax
+    ret
+
+.detect:
+    ; CPUID.07H:EBX[10], and only if leaf 7 exists at all
+    push rbx
+    xor eax, eax
+    cpuid
+    cmp eax, 7
+    jb .absent
+
+    mov eax, 7
+    xor ecx, ecx
+    cpuid
+    bt ebx, 10
+    jnc .absent
+
+    mov byte [rel tlb_invpcid_support], 1
+    pop rbx
+    ret
+
+.absent:
+    mov byte [rel tlb_invpcid_support], 2
+    pop rbx
+    ret
 section .note.GNU-stack noalloc noexec nowrite progbits

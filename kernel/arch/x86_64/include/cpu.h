@@ -23,4 +23,9 @@
 uint64_t read_cr3(void);
 void write_cr3(uint64_t value);
 
+/* F-013. Invalidates every translation of one address space. The tag is ignored
+ * when CR4.PCIDE is clear, because without PCID there is nothing to name and the
+ * whole non global TLB goes. Global entries survive either path. */
+void flush_tlb(uint16_t asid);
+
 #endif /* GEOS_CPU_H */

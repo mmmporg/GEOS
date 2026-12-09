@@ -38,6 +38,8 @@ ASFLAGS  += $(if $(SYSCALL_DEMO),-DSYSCALL_DEMO)
 ASFLAGS  += $(if $(SWITCH_DEMO),-DSWITCH_DEMO)
 # test only switch: flips CR3.PCD through the accessors and restores it
 ASFLAGS  += $(if $(CR3_DEMO),-DCR3_DEMO)
+# test only switch: moves a hot translation and flushes it
+ASFLAGS  += $(if $(TLB_DEMO),-DTLB_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

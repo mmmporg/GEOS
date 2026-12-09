@@ -39,6 +39,10 @@ extern demo_switch_run
 extern demo_cr3_run
 %endif
 
+%ifdef TLB_DEMO
+extern demo_tlb_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -112,6 +116,11 @@ kernel_entry:
 %ifdef CR3_DEMO
     ; test build only: CR3 is flipped and put back, this one returns
     call demo_cr3_run
+%endif
+
+%ifdef TLB_DEMO
+    ; test build only: a hot translation is moved under the TLB and flushed
+    call demo_tlb_run
 %endif
 
 %ifdef SYSCALL_DEMO
