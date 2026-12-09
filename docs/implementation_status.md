@@ -26,7 +26,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | :--- | :--- | :--- | :--- | :--- |
 | F-014 | `kernel_main` | `kernel/kernel_main.c` | `tests/unit_test.sh F-014` | green |
 | F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | green |
-| F-016 | `serial_write` | `drivers/io/serial.c` | `tests/unit_test.sh F-016` | pending |
+| F-016 | `serial_write` | `drivers/io/serial.c` | `tests/unit_test.sh F-016` | green |
+| F-017 | `serial_write_hex` / `serial_write_dec` | `drivers/io/serial.c` | `tests/unit_test.sh F-017` | pending |
 
 ## Working environment
 
@@ -67,7 +68,55 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-016 and beyond, nothing written.
+Not yet verified: F-017 and beyond, nothing written.
+## Notes on F-016
+
+`void serial_write(const char *s)` — one byte at a time, waiting on `LSR.5`
+before each. No lock, no buffering, no drop path.
+
+The design statement is short: a trace line that is late is an annoyance, a
+trace line that vanished is a bug you will spend an evening on. So there is no
+"skip the byte if the transmitter is busy" branch anywhere — the only way out of
+the loop is the transmitter becoming empty.
+
+Why no lock. v1 has one CPU, so a writer cannot be preempted *by another writer*;
+and the section it occupies is a single port write, which cannot be split by an
+interrupt on that same CPU. That is precisely what makes the function legal in
+the two contexts that matter — from `panic` (F-038) and from an interrupt
+handler (F-025 onward). A lock there would be a deadlock waiting for the first
+handler that logs while the interrupted code holds the same lock.
+
+The unprogrammed case is handled by opening the port, not by writing to it. A
+panic before the boot sequence reaches `serial_init` still has to be readable,
+and `inb` on register 0 of a port nobody configured would spin until the machine
+is reset — the worst possible way to report a failure.
+
+Bytes go out exactly as given, including `\n`. The caller emits `\r\n`. A driver
+that quietly rewrote newlines would make byte-for-byte comparison of a capture
+impossible, which is the only test that really proves the bytes left the part.
+
+Contract notes:
+
+- `s == 0` returns. A trace call in a destructor-ish path is not worth a fault.
+- `base` is read once per call, not once per byte; the port cannot move between
+  bytes of one line.
+- `char` is cast to `uint8_t`; on x86 `char` is signed and a bare cast would be
+  implementation-defined for bytes above 0x7F.
+
+Testing: two halves again, and the second half is the one that counts. The
+disassembly of `serial_write` must contain the read of the status port, the test
+of bit 5 and the write to the data port — a compiler that folded the spin away
+would still pass a source-level reading. Then a `WRITE_DEMO=1` image writes
+`"GEOS F-016 serial_write\r\n"` and then `""` before the boot path runs, with the
+serial backend set to a file, and the captured file must be exactly those 26
+bytes: `cmp` against a `printf` of the same literal. An empty string that wrote
+one stray byte would fail that comparison, and so would a missing trailing
+carriage return.
+
+One new trap, small: the demo file needs `extern demo_write_run` in
+`kernel_entry.asm` or NASM refuses the call, and it needs the
+`.note.GNU-stack` section or the linker marks the stack executable. Both were
+absent on the first build; the linker warning is the only hint for the second.
 ## Notes on F-015
 
 `void serial_init(uint16_t base)` programs a 16550 as 115200 8N1 with the FIFO

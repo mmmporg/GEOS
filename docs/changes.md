@@ -648,3 +648,46 @@ next function and its pushes; the window now ends at the next symbol label.
 And `dash` refuses a 64-bit hex literal in arithmetic, so the alignment check on
 `0xffffffff8010dfe0` failed inside an expansion rather than evaluating false. The
 pointer checks now take the low byte.
+
+## F-016 - serial_write, the trace becomes readable
+
+Files: `kernel/drivers/io/serial.c`, `kernel/drivers/io/include/serial.h`,
+`boot/asm/demo_write.asm`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh` (`unit_f016`).
+
+What it does: `void serial_write(const char *s)`. Polls `LSR.5` before every
+byte, hands it to the data register, and has no other exit. A late trace line is
+an annoyance; a vanished one is an evening lost.
+
+No lock, and that is a design choice rather than an omission. One CPU in v1
+means two writers cannot interleave, and the section is a single port write that
+an interrupt on that CPU cannot split. That is what makes the call legal from
+`panic` and from an interrupt handler; a lock there would deadlock the first time
+a handler logged while the interrupted code held it.
+
+An unprogrammed port is opened rather than written to. A panic before the boot
+path reaches `serial_init` still has to be printable, and polling register 0 of a
+port nobody configured spins until reset — the worst way to report a failure.
+
+Bytes go out exactly as given; the caller emits `\r\n`. A driver that rewrote
+newlines would make byte comparison of a capture meaningless.
+
+Contract notes:
+
+- `s == 0` returns.
+- `base` is read once per call, not once per byte.
+- `char` is cast to `uint8_t`; on x86 it is signed.
+
+Testing: the disassembly must show the status read, the `0x20` test and the data
+write, so a folded spin cannot pass. Then a `WRITE_DEMO=1` image writes one known
+line and then an empty string with the backend set to a file, and the capture
+must `cmp` equal to the literal — the empty string must add nothing.
+
+Result: three `[ PASS ]` for F-016, fifty-six for the suite. Global green,
+F-001 to F-016.
+
+Two mistakes of mine, both in the demo plumbing rather than the unit. The symbol
+has to be declared `extern` in `kernel_entry.asm` or NASM refuses the call, and
+each assembly file needs its `.note.GNU-stack` section or the linker marks the
+stack executable. The first is a hard error, the second only a warning — which is
+why it is the one that survives into a commit if nobody reads the build log.
