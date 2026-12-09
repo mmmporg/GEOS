@@ -17,6 +17,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-009 | `enter_ring3_iretq` | `boot/asm/transition.asm` | `tests/unit_test.sh F-009` | green |
 | F-010 | `syscall_entry_asm` | `boot/asm/transition.asm` | `tests/unit_test.sh F-010` | green |
 | F-011 | `switch_to` | `boot/asm/switch.asm` | `tests/unit_test.sh F-011` | green |
+| F-012 | `read_cr3` / `write_cr3` | `boot/asm/cpu.asm` | `tests/unit_test.sh F-012` | green |
 
 ## Working environment
 
@@ -57,7 +58,33 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-012 and beyond, nothing written.
+Not yet verified: F-013 and beyond, nothing written.
+## Notes on F-012
+
+`read_cr3` and `write_cr3` are deliberately dumb: `mov rax, cr3` and `mov cr3, rdi`,
+no masking, no fixing up. Every rule about the content of the register belongs to
+`kernel/arch/x86_64/include/cpu.h` (`CR3_ADDR_MASK` bits 51:12, `CR3_PCID_MASK`
+bits 11:0, `CR3_PCD`, `CR3_PWT`) and to `vmm_switch` (F-054), which is the only
+unit allowed to build a value. An accessor that silently masked would hide the
+one mistake that matters: a non zero tag with `CR4.PCIDE` clear is a `#GP` at the
+`mov` itself, and it must stay visible where it happens.
+
+That is also why the test does not trust a round trip through the API alone. The
+demo reads CR3, sets PCD through `write_cr3`, reads the value back, restores the
+original, and the test compares the three stored words with the `CR3=` field of
+`info registers`. A function that faked the value would agree with itself and
+disagree with the monitor.
+
+CR3 is `0x000000000010e000` in this image: the PML4 built by F-003, page aligned,
+tag zero because PCIDE is not enabled yet. F-013 will have to detect the feature
+before it can use the tag, and F-054 will enable it.
+
+While F-012 was being verified the build machine had been reset again: `nasm`,
+`qemu-system-x86_64` and `grub-file` were gone, `~/cross` was intact. Recovery was
+the documented one, aliyun mirror plus an explicit proxy on `apt-get update`, then
+reinstalling `nasm qemu-system-x86 grub-pc-bin grub-common xorriso mtools`. Worth
+noting because it will happen again and the toolchain is the expensive part, not
+the packages.
 ## Notes on F-011
 
 `switch_to` is the mirror image of `syscall_entry_asm`: one writes a frame the CPU

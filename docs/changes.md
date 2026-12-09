@@ -445,3 +445,44 @@ context `rsp = stack_top`. The top of stack B was then the address of
 marker. Nothing crashed, the run simply recorded the wrong value, which is worse.
 Both halves of the fix are now the documented convention: data that must survive
 sits below the stacks, and a context starts at `stack_top - 8`.
+
+## F-012 - read_cr3 / write_cr3
+
+Files: `boot/asm/cpu.asm`, `boot/asm/demo_cr3.asm`,
+`kernel/arch/x86_64/include/cpu.h`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh`.
+
+What it does: `uint64_t read_cr3(void)` is `mov rax, cr3`,
+`void write_cr3(uint64_t)` is `mov cr3, rdi`. Nothing else, on purpose.
+
+Contract notes:
+
+- No masking in the assembly, and this is a decision rather than a shortcut. CR3
+  carries the physical root in bits 51:12, the PCID tag in bits 11:0 when
+  `CR4.PCIDE` is set, and PCD/PWT in bits 4 and 3. Masking silently inside the
+  accessor would hide the one error that has to be visible at the instruction: a
+  non zero tag without PCIDE is a `#GP` at the `mov` itself.
+- The masks and the helpers live in `cpu.h`: `CR3_ADDR_MASK`, `CR3_PCID_MASK`,
+  `CR3_PCD`, `CR3_PWT`, and `CR3_ADDR()` for the physical address. `vmm_switch`
+  (F-054) is the only writer that builds a value.
+- Any write that changes CR3 flushes the non global TLB entries. That is why
+  F-013 will not have to flush twice for the "no PCIDE" path, and why the global
+  bit on kernel mappings matters later.
+
+Testing: encoding, `mov %cr3,%rax` and `mov %rdi,%cr3` read out of the
+disassembly, plus the presence of the two masks in the header. Behaviour,
+`CR3_DEMO=1`: read, set PCD through the accessor, read back, restore, and the test
+compares those words with the `CR3=` value from `info registers`.
+
+Result: `[ PASS ] F-012 write_cr3 really loads CR3, PCD read back and original
+value restored` and `[ PASS ] F-012 CR3 back to 0x000000000010e000 as the CPU
+reports it, magic 0x600dc213`. Global suite green, F-001 to F-012.
+
+Why the monitor check is not redundant: an implementation that masked or cached
+the value would satisfy a round trip through its own API and still be wrong. The
+`CR3=` field is read by QEMU from the register file, so agreement between the two
+is what makes this a hardware test.
+
+Side note: the build machine had been reset a third time, so `nasm`, QEMU and
+`grub-file` were reinstalled before this unit could run. `~/cross` survived, as
+before.
