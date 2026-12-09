@@ -1,7 +1,8 @@
 /* GEOS kernel entry contract.
- * kernel_main is the single C function reached from the boot path, its body is
- * filled by F-014, F-006 only establishes that the call happens and that the
- * multiboot2 block crosses the assembly boundary intact. */
+ * kernel_main is the single C function reached from the boot path. F-014 gives
+ * it its real body: the eight steps of EF-01, in the order of the boot sequence
+ * of the reference document, each step a status that is propagated, any error
+ * ending in a halt that names the step. */
 
 #ifndef GEOS_KERNEL_KERNEL_MAIN_H
 #define GEOS_KERNEL_KERNEL_MAIN_H
@@ -12,11 +13,21 @@
  * arrives with the physical memory manager, nothing dereferences it yet */
 typedef struct mb2_info mb2_info_t;
 
-/* boot context, Ring 0, interrupts still masked, never returns in the final
- * version: any error ends in panic */
+/* number of steps of the boot sequence, fixed by EF-01 */
+#define KERNEL_BOOT_STEP_COUNT 8
+
+/* boot context, Ring 0, interrupts still masked */
 geos_status_t kernel_main(mb2_info_t *info);
 
 /* the block handed over by GRUB, kept for the stages that run after the handover */
 extern mb2_info_t *kernel_boot_info;
+
+/* Observable state of the sequence, and the only way a unit test can see how far
+ * the boot got without a serial port: the index of the step that stopped it
+ * (KERNEL_BOOT_STEP_COUNT when every step passed), the name of that step, and
+ * the status it returned. Zero name means no step failed. */
+extern uint32_t kernel_boot_stopped_at;
+extern const char *kernel_boot_stopped_name;
+extern geos_status_t kernel_boot_stopped_status;
 
 #endif /* GEOS_KERNEL_KERNEL_MAIN_H */

@@ -1139,6 +1139,145 @@ unit_f013() {
     fi
 }
 
+unit_f014() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-014 kernel_main absent from the image"
+        return
+    fi
+
+    # The eight steps exist as name strings in .rodata, and their offsets must
+    # increase in the order of the boot sequence: that is EF-01's order, checked
+    # on the emitted image rather than on the source.
+    local ro
+    ro=$(readelf -p .rodata "$ELF" 2>/dev/null)
+    local prev=0 in_order=1 missing=""
+    for step_name in mb2_relocate gdt_tss_init idt_init pmm_init vmm_init acpi_init lapic_init syscall_init; do
+        local off
+        off=$(printf '%s\n' "$ro" | awk -v n="$step_name" '$3 == n { o = $2; gsub(/[^0-9a-fA-F]/, "", o); print o; exit }')
+        if [ -z "$off" ]; then
+            missing="$missing $step_name"
+            continue
+        fi
+        local dec=$((0x$off))
+        if [ "$dec" -le "$prev" ]; then
+            in_order=0
+        fi
+        prev=$dec
+    done
+
+    if [ -n "$missing" ]; then
+        fail "F-014 step name(s) absent from .rodata:$missing"
+    elif [ "$in_order" -eq 1 ]; then
+        pass "F-014 the eight steps are named and laid out in the boot order"
+    else
+        fail "F-014 step names are not in the boot order"
+    fi
+
+    local sym_at sym_name sym_status sym_table
+    sym_at=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_at" { print $2; exit }')
+    sym_name=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_name" { print $2; exit }')
+    sym_status=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_status" { print $2; exit }')
+    sym_table=$(readelf -sW "$ELF" | awk '$8 == "boot_steps" { print $2; exit }')
+    if [ -z "$sym_at" ] || [ -z "$sym_name" ] || [ -z "$sym_status" ] || [ -z "$sym_table" ]; then
+        fail "F-014 boot state symbols absent from the image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f014.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'xp /2xg 0x%x\n' $((0x$sym_table))
+        sleep 1
+        printf 'xp /1xw 0x%x\n' $((0x$sym_at))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$sym_name))
+        sleep 1
+        printf 'xp /1xw 0x%x\n' $((0x$sym_status))
+        sleep 1
+        printf 'info registers\n'
+        sleep 1
+        printf 'quit\n'
+    } | timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$BUILD/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local dump
+    dump=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean")
+
+    local tname tfn vat vname vstatus
+    tname=$(printf '%s\n' "$dump" | sed -n 1p)
+    tfn=$(printf '%s\n' "$dump" | sed -n 2p)
+    vat=$(printf '%s\n' "$dump" | sed -n 3p)
+    vname=$(printf '%s\n' "$dump" | sed -n 4p)
+    vstatus=$(printf '%s\n' "$dump" | sed -n 5p)
+
+    # The tree's frontier today: the first slot has no unit behind it, so the
+    # sequence stops there with GEO_E_NOSYS and the name of that step published.
+    if [ "$tfn" = "0000000000000000" ] && [ "$vat" = "00000000" ] \
+        && [ "$vstatus" = "fffffff6" ] && [ -n "$tname" ] && [ "$vname" = "$tname" ]; then
+        pass "F-014 kernel_main stopped on step 0 with GEO_E_NOSYS and named it"
+    else
+        fail "F-014 wrong frontier: fn=$tfn at=$vat status=$vstatus name=$vname table=$tname"
+    fi
+
+    if [ "$(printf '%s\n' "$dump" | wc -l | tr -d ' ')" -eq 5 ]; then
+        pass "F-014 boot state is readable right after the handover"
+    else
+        fail "F-014 unexpected number of monitor dumps"
+    fi
+
+    local base
+    base=$(printf '%s\n' "$vname" | sed 's/^0*//')
+    if [ -z "$base" ]; then
+        fail "F-014 step name pointer is null"
+        return
+    fi
+
+    local out2="$BUILD/qemu_f014_name.log"
+    rm -f "$out2"
+
+    {
+        sleep 8
+        printf 'xp /2xg 0x%s\n' "$base"
+        sleep 1
+        printf 'quit\n'
+    } | timeout 20 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$BUILD/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out2" 2>&1
+
+    tr -d '\r' < "$out2" > "$out2.clean"
+
+    local w0 w1
+    w0=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 1p)
+    w1=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 2p)
+
+    # "mb2_relo" then "cate" and padding: the published pointer really names the
+    # first step of the sequence, not just some string in .rodata
+    if [ "$w0" = "6f6c65725f32626d" ] && [ "$w1" = "0000000065746163" ]; then
+        pass "F-014 the published step name reads mb2_relocate"
+    else
+        fail "F-014 step name content wrong: 0x$w0 0x$w1"
+    fi
+
+    local hlt cs
+    hlt=$(grep -o 'HLT=[0-9]' "$out.clean" | head -n 1)
+    cs=$(grep -o 'CS *= *[0-9a-f]\{4\}' "$out.clean" | head -n 1 | awk '{ print $3 }')
+    if [ "$hlt" = "HLT=1" ] && [ "$cs" = "0008" ]; then
+        pass "F-014 the CPU is parked in Ring 0, $hlt CS=$cs"
+    else
+        fail "F-014 CPU not parked as expected: $hlt CS=$cs"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1153,7 +1292,8 @@ case "${1:-all}" in
     F-011|f011) unit_f011 ;;
     F-012|f012) unit_f012 ;;
     F-013|f013) unit_f013 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013 ;;
+    F-014|f014) unit_f014 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
