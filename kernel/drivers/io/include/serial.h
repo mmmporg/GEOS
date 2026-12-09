@@ -58,4 +58,11 @@ extern serial_port_t g_serial;
  * configuration already in use. */
 void serial_init(uint16_t base);
 
+/* Write a NUL-terminated string, byte by byte, waiting on LSR.5 before each one.
+ * Blocking: the trace is never dropped, only delayed. Safe from any context,
+ * including an interrupt handler and a panic, because it takes no lock and
+ * touches no memory the interrupted code could be halfway through.
+ * The bytes are written as given: the caller emits the carriage return. */
+void serial_write(const char *s);
+
 #endif /* GEOS_DRIVERS_IO_SERIAL_H */

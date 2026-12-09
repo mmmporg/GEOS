@@ -139,6 +139,11 @@ kernel_entry:
     ; third time, the guard is the subject and this call returns
     call demo_serial_run
 %endif
+%ifdef WRITE_DEMO
+    ; test build only: one known line goes to the port before the boot path
+    ; runs, so the captured bytes can be compared against the source
+    call demo_write_run
+%endif
 
     mov rdi, rbx
     call kernel_main

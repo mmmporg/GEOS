@@ -42,6 +42,8 @@ ASFLAGS  += $(if $(CR3_DEMO),-DCR3_DEMO)
 ASFLAGS  += $(if $(TLB_DEMO),-DTLB_DEMO)
 # test only switch: opens the UART twice before the boot path opens it again
 ASFLAGS  += $(if $(SERIAL_DEMO),-DSERIAL_DEMO)
+# test only switch: writes a known line through serial_write, then an empty string
+ASFLAGS  += $(if $(WRITE_DEMO),-DWRITE_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
