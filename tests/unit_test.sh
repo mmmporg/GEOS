@@ -1251,7 +1251,9 @@ unit_f014() {
         sleep 8
         printf 'xp /1xg 0x%s\n' "$base"
         sleep 1
-        printf 'xp /1xg 0x%x\n' $((0x$base + 8))
+        printf 'xp /1xw 0x%x\n' $((0x$base + 8))
+        sleep 1
+        printf 'xp /1xb 0x%x\n' $((0x$base + 12))
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -1261,16 +1263,18 @@ unit_f014() {
 
     tr -d '\r' < "$out2" > "$out2.clean"
 
-    local w0 w1
+    local w0 w1 w2
     w0=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 1p)
     w1=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 2p)
+    w2=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 3p)
 
-    # "mb2_relo" then "cate" and padding: the published pointer really names the
-    # first step of the sequence, not just some string in .rodata
-    if [ "$w0" = "6f6c65725f32626d" ] && [ "$w1" = "0000000065746163" ]; then
+    # "mb2_relo", then "cate", then the terminator: the literals are packed with
+    # no padding, so the published pointer really names the first step of the
+    # sequence and not just some string of .rodata
+    if [ "$w0" = "6f6c65725f32626d" ] && [ "$w1" = "65746163" ] && [ "$w2" = "00" ]; then
         pass "F-014 the published step name reads mb2_relocate"
     else
-        fail "F-014 step name content wrong: 0x$w0 0x$w1"
+        fail "F-014 step name content wrong: 0x$w0 0x$w1 0x$w2"
     fi
 
     local hlt cs
