@@ -592,3 +592,59 @@ neighbour's value; and the second half of `mb2_relocate` was expected as
 `cate` followed by four zero bytes, but string literals are packed with no
 alignment, so the next name starts one byte after the terminator. One dump per
 value and the terminator read as its own byte fixed both.
+
+## F-015 - serial_init, the trace channel
+
+Files: `kernel/arch/x86_64/include/io.h`, `kernel/drivers/io/include/serial.h`,
+`kernel/drivers/io/serial.c`, `boot/asm/demo_serial.asm`, `kernel/kernel_main.c`,
+`Makefile`, `tests/unit_test.sh` (`unit_f015`).
+
+What it does: `void serial_init(uint16_t base)`. Programs a 16550 as 115200 8N1,
+FIFO enabled and cleared, interrupts off, DTR/RTS/OUT2 asserted. Idempotent: a
+second call for the same base returns before touching a register.
+
+The write order is the whole unit. Interrupts off, DLAB on, divisor 1 in DLL and
+0 in DLM, DLAB off together with 8N1, then FCR, then MCR. A DLAB left set is a
+silent failure: the data register becomes the divisor latch and the trace
+vanishes while nothing else looks wrong.
+
+`kernel_main` calls it before the eight steps, not inside them. The trace channel
+reports on the boot sequence, it is not one of the stages, and a failure in step
+0 has to be printable. That is also why the guard exists: the port may be opened
+again by a driver that cannot know it was already opened.
+
+Contract notes:
+
+- `serial_port_t` is frozen at 32 bytes by the contract; v1 fills sixteen and the
+  tail is a documented reserved area for the v2 lock, so `sizeof` stays asserted.
+- `IER` is written twice: once before DLAB to drop any pending interrupt, once as
+  `DLM`.
+- Only `outb` and `inb` are added to `io.h`, plus `io_wait`. A driver that needs
+  more adds what it needs.
+- `SCR` is left alone; the LSR bits the polling writer will use are declared in
+  the header already.
+
+Testing: `g_serial` must be 32 bytes, `kernel_main` must reference `serial_init`,
+and a `SERIAL_DEMO=1` build must survive three openings of the port with
+`LCR=0x03`, `MCR=0x0b`, `IER=0x00`, `LSR` bit 5 set, and a loopback byte coming
+back from `RBR` unchanged.
+
+Result: seven `[ PASS ]` for F-015. Global suite green, F-001 to F-015.
+
+Three things learned here.
+
+QEMU with `-serial none` removes the 16550 from the machine: `i /1xb 0x3fb`
+answered `0xff` and every register read was meaningless. The test now boots with
+`-serial null`, which keeps the device and throws away only the backend. A test
+that reads a device has to make sure the device is there.
+
+F-006 and F-010 broke the moment a second C function entered the boot path, and
+both were test brittleness rather than regressions. F-006 pinned `RSP` to the top
+of the kernel stack minus eight, true only while `kernel_main` did nothing; it
+now checks that the pointer is inside the stack, near the top and 16-byte
+aligned. F-010 disassembled a fixed 0x140-byte window, which began to include the
+next function and its pushes; the window now ends at the next symbol label.
+
+And `dash` refuses a 64-bit hex literal in arithmetic, so the alignment check on
+`0xffffffff8010dfe0` failed inside an expansion rather than evaluating false. The
+pointer checks now take the low byte.

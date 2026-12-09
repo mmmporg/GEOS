@@ -25,7 +25,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | Unit | Function | File | Test | State |
 | :--- | :--- | :--- | :--- | :--- |
 | F-014 | `kernel_main` | `kernel/kernel_main.c` | `tests/unit_test.sh F-014` | green |
-| F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | pending |
+| F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | green |
+| F-016 | `serial_write` | `drivers/io/serial.c` | `tests/unit_test.sh F-016` | pending |
 
 ## Working environment
 
@@ -66,7 +67,58 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-015 and beyond, nothing written.
+Not yet verified: F-016 and beyond, nothing written.
+## Notes on F-015
+
+`void serial_init(uint16_t base)` programs a 16550 as 115200 8N1 with the FIFO
+on and interrupts off, and does nothing at all on a second call for the same
+base. The order of the writes is the part that matters: interrupts off, DLAB on,
+divisor, DLAB off with the frame format, FIFO, modem control. Leaving DLAB set
+is the classic failure, and it is silent: every later write to the data register
+lands in the divisor latch, so the trace disappears while the code looks fine.
+
+Why the guard is not decoration: `kernel_main` opens the port before the boot
+sequence, because a failure in step 0 has to be printable, and a driver may open
+it again defensively later. Without the guard, the second call would clear the
+FIFO and re-enter the transient DLAB window while the first trace line is being
+written.
+
+The port is opened *outside* the eight steps of F-014. The eight steps are the
+boot stages; the trace channel is the instrument that reports on them, and an
+instrument cannot be one of the things it measures.
+
+`serial_port_t` is 32 bytes because the contract froze it at 32, while the
+fields that exist in v1 come to sixteen. The tail is a documented reserved area
+for the v2 per-port lock, kept inside the structure rather than left implicit so
+that `sizeof` stays a checked constant.
+
+Contract notes:
+
+- `ier` is written twice on purpose: once before DLAB, so no pending interrupt
+  survives a reconfiguration, once as `DLM` of the divisor.
+- `MCR` sets OUT2 as well as DTR and RTS. Interrupts stay off through `IER`, so
+  nothing is raised, but the interrupt line is wired up for the unit that will
+  arm it.
+- `SCR` is untouched. It holds no meaning until someone defines one.
+- The writer (F-016) is not written yet; `serial.h` only declares the LSR bits
+  it will poll.
+
+Testing: two halves. The image itself must carry `serial_init` and a 32-byte
+`g_serial`, and `kernel_main` must call `serial_init` before the walk. Then a
+`SERIAL_DEMO=1` build opens the port twice in the assembly entry, the boot path
+opens it a third time, and the monitor reads the part back: `LCR=0x03` proves
+8N1 survived all three calls and that DLAB is clear, `MCR=0x0b` proves DTR, RTS
+and OUT2, `IER=0x00` proves interrupts are off, `LSR` bit 5 proves the
+transmitter is idle, and a byte written to THR with `MCR` in loopback mode must
+come back on RBR — which says the port behind `0x3F8` is a working 16550 rather
+than an address nobody answers.
+
+Two traps worth recording. QEMU with `-serial none` removes the 16550 entirely:
+reads answer `0xff` and every register assertion passes vacuously or fails for
+the wrong reason, so the test boots with `-serial null`, which keeps the device
+and discards only the backend. And `dash` refuses `0xffffffff8010dfe0` inside
+arithmetic — a 64-bit hex literal is out of its range and the whole expansion
+fails — so pointer checks in the test read the low byte instead.
 ## Notes on F-014
 
 `kernel_main(mb2_info_t*)` walks a table of eight steps in the order of the boot
