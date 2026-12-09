@@ -1192,7 +1192,9 @@ unit_f014() {
 
     {
         sleep 8
-        printf 'xp /2xg 0x%x\n' $((0x$sym_table))
+        printf 'xp /1xg 0x%x\n' $((0x$sym_table))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$sym_table + 8))
         sleep 1
         printf 'xp /1xw 0x%x\n' $((0x$sym_at))
         sleep 1
@@ -1271,7 +1273,7 @@ unit_f014() {
 
     local hlt cs
     hlt=$(grep -o 'HLT=[0-9]' "$out.clean" | head -n 1)
-    cs=$(grep -o 'CS *= *[0-9a-f]\{4\}' "$out.clean" | head -n 1 | awk '{ print $3 }')
+    cs=$(grep -o 'CS *= *[0-9a-f]\{4\}' "$out.clean" | head -n 1 | sed 's/.*=//')
     if [ "$hlt" = "HLT=1" ] && [ "$cs" = "0008" ]; then
         pass "F-014 the CPU is parked in Ring 0, $hlt CS=$cs"
     else
