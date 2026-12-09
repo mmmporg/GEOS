@@ -19,7 +19,7 @@ extern flush_tlb
 extern boot_pd_identity
 
 PROBE_ADDR     equ 0x10000F00            ; inside the 2 MiB frame of PDE 128
-PROBE_SHADOW   equ 0x10100F00            ; same offset, next 2 MiB frame
+PROBE_SHADOW   equ 0x10200F00            ; same offset, next 2 MiB frame
 PROBE_PDE      equ 128 * 8
 V1             equ 0x1111AAAA5555BBBB
 V2             equ 0x2222CCCC3333DDDD
@@ -53,7 +53,7 @@ demo_tlb_run:
     mov rcx, [rdx + PROBE_PDE]
     mov [rel tlb_pde_saved], rcx
     and rcx, 0xFFF
-    mov rax, 0x10100000
+    mov rax, 0x10200000
     or rax, rcx
     mov [rdx + PROBE_PDE], rax
 
