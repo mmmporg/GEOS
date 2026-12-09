@@ -486,3 +486,49 @@ is what makes this a hardware test.
 Side note: the build machine had been reset a third time, so `nasm`, QEMU and
 `grub-file` were reinstalled before this unit could run. `~/cross` survived, as
 before.
+
+## F-013 - flush_tlb
+
+Files: `boot/asm/cpu.asm`, `boot/asm/demo_tlb.asm`,
+`kernel/arch/x86_64/include/cpu.h`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh`.
+
+What it does: `void flush_tlb(uint16_t asid)`. With `CR4.PCIDE` set, a
+single-context `INVPCID` (type 1, descriptor = tag and address 0) drops every
+translation of that one address space and leaves the others alone. Without PCIDE
+there is no tag to name a space with, so CR3 is reloaded, which is the only
+correct answer as well as the cheapest.
+
+Contract notes:
+
+- PCIDE is read per call from CR4. `vmm_switch` (F-054) may enable it after boot,
+  and a decision cached at first use would be silently wrong from then on.
+- The INVPCID capability bit costs two `CPUID` leaves, so it is resolved once into
+  a byte (0 unknown, 1 present, 2 absent). PCIDE without INVPCID exists as a
+  combination and has to fall back.
+- The 16-byte INVPCID descriptor is built on the stack, not in a global. A shared
+  scratch buffer is a per-CPU problem waiting for the second CPU.
+- Both paths preserve global entries: the CR3 reload architecturally, INVPCID type
+  1 by definition (type 3 is the one that clears globals).
+- The `asid` argument is masked to twelve bits, the width of the PCID field in CR3.
+
+Testing: encoding, `bt $0x11,%rax`, `invpcid`, `cpuid` and `mov %rax,%cr3` all
+present in the disassembly, which proves both paths exist and that the feature
+probe is there. Behaviour, `TLB_DEMO=1`: plant a translation, rewrite the PDE under
+it, read the same address before and after the flush. The test asserts the stale
+read first and the new frame second.
+
+Result: `[ PASS ] F-013 translation stayed cached after the PDE rewrite, stale read
+confirmed` and `[ PASS ] F-013 flush_tlb dropped the cached translation, new frame
+visible`. Global suite green, F-001 to F-013.
+
+The stale read is what makes this a test rather than a formality. Flushing has no
+return value and no observable side effect through any API; the only thing that can
+be checked is whether a translation that had to change did change. A read that
+still returns the old frame before the flush proves the TLB was warm, so the read
+that returns the new frame afterwards can only be explained by the invalidation.
+
+First attempt failed with a triple fault: the shadow frame was `0x10100000`, whose
+bit 20 lies in the reserved field 12:20 of a 2 MiB PDE. The bad entry was accepted
+at write time and faulted at the next access (`e=0009`, RSVD, CPL 0). Fixed to
+`0x10200000`. Any 2 MiB frame in this project has to be 2 MiB aligned.

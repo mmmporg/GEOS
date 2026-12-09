@@ -18,6 +18,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-010 | `syscall_entry_asm` | `boot/asm/transition.asm` | `tests/unit_test.sh F-010` | green |
 | F-011 | `switch_to` | `boot/asm/switch.asm` | `tests/unit_test.sh F-011` | green |
 | F-012 | `read_cr3` / `write_cr3` | `boot/asm/cpu.asm` | `tests/unit_test.sh F-012` | green |
+| F-013 | `flush_tlb` | `boot/asm/cpu.asm` | `tests/unit_test.sh F-013` | green |
 
 ## Working environment
 
@@ -58,7 +59,41 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-013 and beyond, nothing written.
+Not yet verified: F-014 and beyond, nothing written.
+## Notes on F-013
+
+`flush_tlb(uint16_t asid)` has two paths and they are not symmetrical. With
+`CR4.PCIDE` set, CR3 carries a twelve-bit tag, so a single-context `INVPCID`
+(type 1) invalidates one address space and leaves every other one intact, which
+is the whole reason the tag exists. Without PCIDE there is nothing to name the
+space with, and reloading CR3 becomes both the correct and the only answer.
+
+- PCIDE is read from CR4 on every call, because `vmm_switch` (F-054) is allowed to
+  turn it on later and a cached decision would be stale. One `bt` on a register is
+  cheap enough for the hot path.
+- The INVPCID capability bit (`CPUID.07H:EBX[10]`) costs two `CPUID` leaves, so it
+  is resolved once and cached in a byte: 0 unknown, 1 supported, 2 absent. PCIDE
+  without INVPCID is a real combination and must fall back to the CR3 reload.
+- The descriptor INVPCID reads is 16 bytes, built on the stack. No global scratch:
+  a shared one would need per-CPU storage the moment a second CPU exists.
+- Both paths keep global entries. For the CR3 reload that is architectural, for
+  INVPCID it follows from the type: 1 does not clear globals, 3 would.
+
+The test is the interesting part. A flush is invisible through any API, so the demo
+plants a translation in the TLB, rewrites the PDE underneath it, and reads the same
+virtual address three times: before the rewrite, after the rewrite without a flush,
+and after `flush_tlb`. The middle read must still return the old value, the last one
+must return the new frame. A stale read followed by a correct one is the only
+evidence that the flush is what moved the mapping and not the table write, which is
+exactly the failure mode a broken flush produces in a real kernel: a page that
+"did not change" for no visible reason.
+
+The first run of that demo triple faulted, and the reason is worth keeping: the
+shadow frame was `0x10100000`, which sets bit 20. On a 2 MiB PDE bits 12:20 are
+part of the reserved field, not of the address, so the write to the PDE was accepted
+and the very next access raised `#PF` with `e=0009` at CPL 0, RSVD set. The frame is
+now `0x10200000`. Any 2 MiB mapping this project builds must be aligned to 2 MiB;
+it is not a stylistic rule, it is the same field.
 ## Notes on F-012
 
 `read_cr3` and `write_cr3` are deliberately dumb: `mov rax, cr3` and `mov cr3, rdi`,
