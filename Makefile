@@ -15,8 +15,9 @@ OBJCOPY := $(CROSS)objcopy
 BUILD := build
 
 # header search paths, abi/ is the only directory shared by kernel and engine
-INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/syscall/include \
-            -Ikernel/sched/include -Ilib/geosrt/include
+INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
+            -Ikernel/arch/x86_64/syscall/include -Ikernel/sched/include \
+            -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
@@ -35,6 +36,8 @@ ASFLAGS  += $(if $(RING3_DEMO),-DRING3_DEMO)
 ASFLAGS  += $(if $(SYSCALL_DEMO),-DSYSCALL_DEMO)
 # test only switch: hands the CPU between two fabricated contexts and back
 ASFLAGS  += $(if $(SWITCH_DEMO),-DSWITCH_DEMO)
+# test only switch: flips CR3.PCD through the accessors and restores it
+ASFLAGS  += $(if $(CR3_DEMO),-DCR3_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

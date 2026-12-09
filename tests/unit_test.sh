@@ -941,6 +941,108 @@ unit_f011() {
     fi
 }
 
+# F-012 read_cr3 / write_cr3
+# test_f012_encoding: the two accessors compile to a bare mov out of CR3 and a
+#   bare mov into CR3, with no masking of their own, the header owns the masks
+# test_f012_roundtrip: a CR3_DEMO image reads CR3, sets PCD through write_cr3,
+#   reads it back and restores the original value. The three words it stores and
+#   the CR3 the monitor reports at the end must agree, which no amount of masking
+#   in C could fake: only a real register load makes them agree
+unit_f012() {
+    require_tools
+
+    local rd wr
+    rd=$(readelf -sW "$ELF" | awk '$8 == "read_cr3" { print $2; exit }')
+    wr=$(readelf -sW "$ELF" | awk '$8 == "write_cr3" { print $2; exit }')
+    if [ -z "$rd" ] || [ -z "$wr" ]; then
+        fail "F-012 read_cr3 or write_cr3 absent from the image"
+        return
+    fi
+
+    local dr dw
+    dr=$(objdump -d --start-address=$((0x$rd)) --stop-address=$((0x$rd + 0x10)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+    dw=$(objdump -d --start-address=$((0x$wr)) --stop-address=$((0x$wr + 0x10)) "$ELF" 2>/dev/null \
+        | awk '/^ / { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
+
+    if printf '%s' "$dr" | grep -q 'mov *%cr3,%rax' && printf '%s' "$dw" | grep -q 'mov *%rdi,%cr3'; then
+        pass "F-012 accessors are a bare mov %cr3,%rax and mov %rdi,%cr3"
+    else
+        fail "F-012 encoding unexpected: read=[$dr] write=[$dw]"
+    fi
+
+    # header constants must stay in step with the sheet, PCID is bits 11:0
+    if grep -q 'CR3_PCID_MASK   0x0FFFULL' "$ROOT/kernel/arch/x86_64/include/cpu.h"; then
+        pass "F-012 CR3 tag is bits 11:0, physical root mask 51:12"
+    else
+        fail "F-012 CR3 masks are missing from cpu.h"
+    fi
+
+    local demo=build/cr3_demo
+    rm -rf "$demo"
+    if ! make CR3_DEMO=1 BUILD="$demo" iso > "$BUILD/f012_build.log" 2>&1; then
+        fail "F-012 demo image did not build, see $BUILD/f012_build.log"
+        return
+    fi
+
+    local before tagged restored magic
+    before=$(readelf -sW "$demo/geos.elf" | awk '$8 == "cr3_before" { print $2; exit }')
+    tagged=$(readelf -sW "$demo/geos.elf" | awk '$8 == "cr3_tagged" { print $2; exit }')
+    restored=$(readelf -sW "$demo/geos.elf" | awk '$8 == "cr3_restored" { print $2; exit }')
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "cr3_magic" { print $2; exit }')
+    if [ -z "$before" ] || [ -z "$tagged" ] || [ -z "$restored" ] || [ -z "$magic" ]; then
+        fail "F-012 demo markers absent from the demo image"
+        return
+    fi
+
+    local out="$BUILD/qemu_f012.log"
+    rm -f "$out"
+
+    {
+        sleep 8
+        printf 'info registers\n'
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$before))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$tagged))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$restored))
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 25 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+
+    local vbefore vtagged vrestored vmagic hw
+    vbefore=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    vtagged=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 2p)
+    vrestored=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 3p)
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 4p)
+    hw=$(grep -m 1 'CR3=' "$out.clean" | sed 's/.*CR3=\([0-9a-f]*\).*/\1/')
+
+    # tagged must differ from before by exactly the PCD bit, nothing else
+    local expected
+    expected=$(printf '%016x' $((0x$vbefore | 0x10)))
+
+    if [ "$vtagged" = "$expected" ] && [ "$vrestored" = "$vbefore" ]; then
+        pass "F-012 write_cr3 really loads CR3, PCD read back and original value restored"
+    else
+        fail "F-012 round trip wrong: before=0x$vbefore tagged=0x$vtagged expected=0x$expected restored=0x$vrestored"
+    fi
+
+    # the monitor reads the register itself, so this is the hardware agreeing
+    if [ -n "$hw" ] && [ "$hw" = "$vbefore" ] && [ "$vmagic" = "00000000600dc213" ]; then
+        pass "F-012 CR3 back to 0x$hw as the CPU reports it, magic 0x600dc213"
+    else
+        fail "F-012 final CR3 the CPU reports is 0x$hw, expected 0x$vbefore, magic 0x$vmagic"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -953,7 +1055,8 @@ case "${1:-all}" in
     F-009|f009) unit_f009 ;;
     F-010|f010) unit_f010 ;;
     F-011|f011) unit_f011 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011 ;;
+    F-012|f012) unit_f012 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -35,6 +35,10 @@ extern demo_syscall_run
 extern demo_switch_run
 %endif
 
+%ifdef CR3_DEMO
+extern demo_cr3_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -103,6 +107,11 @@ kernel_entry:
     ; last one never returns here
     call demo_switch_run
     hlt
+%endif
+
+%ifdef CR3_DEMO
+    ; test build only: CR3 is flipped and put back, this one returns
+    call demo_cr3_run
 %endif
 
 %ifdef SYSCALL_DEMO
