@@ -1249,7 +1249,9 @@ unit_f014() {
 
     {
         sleep 8
-        printf 'xp /2xg 0x%s\n' "$base"
+        printf 'xp /1xg 0x%s\n' "$base"
+        sleep 1
+        printf 'xp /1xg 0x%x\n' $((0x$base + 8))
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
