@@ -48,6 +48,8 @@ ASFLAGS  += $(if $(WRITE_DEMO),-DWRITE_DEMO)
 ASFLAGS  += $(if $(FMT_DEMO),-DFMT_DEMO)
 # test only switch: fills the trace ring, overflows it and dumps it twice
 ASFLAGS  += $(if $(DUMP_DEMO),-DDUMP_DEMO)
+# test only switch: initialises CPU 0 and reads GS, the MSRs and the block back
+ASFLAGS  += $(if $(LOCAL_DEMO),-DLOCAL_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

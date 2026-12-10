@@ -19,6 +19,18 @@
 /* stripped of the tag and of PCD/PWT, usable as a physical address */
 #define CR3_ADDR(cr3)   ((cr3) & CR3_ADDR_MASK)
 
+/* model specific registers, the numbers of the reference sheet section 3.5.
+ * Only the ones a unit actually needs are here; the rest arrive with their
+ * reader. */
+#define MSR_GS_BASE        0xC0000101U  /* GS segment base, Ring 0 through swapgs */
+#define MSR_KERNEL_GS_BASE 0xC0000102U  /* the other half, exchanged by swapgs */
+
+/* F-019 needs these two to arm GS. Both are privileged: a wrmsr outside Ring 0
+ * is a #GP, and an rdmsr of an unimplemented number is one too, so nothing here
+ * is called speculatively. */
+uint64_t msr_read(uint32_t msr);
+void msr_write(uint32_t msr, uint64_t value);
+
 /* F-012 */
 uint64_t read_cr3(void);
 void write_cr3(uint64_t value);

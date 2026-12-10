@@ -101,4 +101,30 @@ flush_tlb:
     mov byte [rel tlb_invpcid_support], 2
     pop rbx
     ret
+
+; F-019 msr_read / msr_write.
+; Model specific registers are 64 bits wide but the instructions are not: rdmsr
+; leaves the low half in EAX and the high half in EDX, wrmsr expects the same
+; split. Both are privileged and both are serialising enough for a boot path that
+; is not in a hurry.
+
+global msr_read
+; uint64_t msr_read(uint32_t msr)
+msr_read:
+    mov ecx, edi
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+
+global msr_write
+; void msr_write(uint32_t msr, uint64_t value)
+msr_write:
+    mov ecx, edi
+    mov rax, rsi
+    mov rdx, rsi
+    shr rdx, 32
+    wrmsr
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits

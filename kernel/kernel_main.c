@@ -13,6 +13,7 @@
  * are readable by the unit test, and the index moves forward unit by unit. */
 
 #include "kernel/kernel_main.h"
+#include "cpu_local.h"
 #include "kernel/log.h"
 #include "serial.h"
 
@@ -78,6 +79,13 @@ geos_status_t kernel_main(mb2_info_t *info)
      * in step 0 has to be printable, and F-016 and F-038 will be the ones doing
      * the printing */
     serial_init(SERIAL_COM1);
+
+    /* the block GS points at belongs to this CPU and has to exist before any
+     * stage runs: from the first syscall onward the assembly reads the kernel
+     * stack pointer out of it, and tracing which CPU said what needs it too. It
+     * is not one of the eight stages; it is the identity of the machine the
+     * stages run on. */
+    cpu_local_init(0);
 
     kernel_boot_info = info;
     kernel_boot_stopped_at = KERNEL_BOOT_STEP_COUNT;

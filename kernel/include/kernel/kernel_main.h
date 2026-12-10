@@ -16,6 +16,11 @@ typedef struct mb2_info mb2_info_t;
 /* number of steps of the boot sequence, fixed by EF-01 */
 #define KERNEL_BOOT_STEP_COUNT 8
 
+/* size of every per CPU table: cpu_local blocks, TSS, runqueues. The reference
+ * sheet fixes it at 32; the per CPU structures are indexed by cpu_id_t and a
+ * table smaller than the type's range has to be checked, not assumed. */
+#define MAX_CPUS 32
+
 /* boot context, Ring 0, interrupts still masked */
 geos_status_t kernel_main(mb2_info_t *info);
 

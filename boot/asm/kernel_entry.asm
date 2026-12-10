@@ -59,6 +59,10 @@ extern demo_fmt_run
 extern demo_dump_run
 %endif
 
+%ifdef LOCAL_DEMO
+extern demo_local_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -164,6 +168,11 @@ kernel_entry:
 %ifdef DUMP_DEMO
     ; test build only: the trace ring filled, overflowed, then dumped twice
     call demo_dump_run
+%endif
+%ifdef LOCAL_DEMO
+    ; test build only: CPU 0 initialised here, before the boot path does it
+    ; again through kernel_main, and the result read back
+    call demo_local_run
 %endif
 
     mov rdi, rbx
