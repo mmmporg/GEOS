@@ -1809,7 +1809,7 @@ unit_f020() {
 
     local addrs
     addrs=""
-    for s in demo_current_magic demo_current_ptr demo_current_again demo_current_gs demo_current_expected; do
+    for s in demo_current_magic demo_current_ptr demo_current_again demo_current_gs demo_current_expected demo_current_alias; do
         local a
         a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
         if [ -z "$a" ]; then
@@ -1837,12 +1837,13 @@ unit_f020() {
     local v
     v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
 
-    local vmagic vptr vagain vgs vexp
+    local vmagic vptr vagain vgs vexp valias
     vmagic=$(printf '%s\n' "$v" | sed -n 1p)
     vptr=$(printf '%s\n' "$v" | sed -n 2p)
     vagain=$(printf '%s\n' "$v" | sed -n 3p)
     vgs=$(printf '%s\n' "$v" | sed -n 4p)
     vexp=$(printf '%s\n' "$v" | sed -n 5p)
+    valias=$(printf '%s\n' "$v" | sed -n 6p)
 
     if [ "$vmagic" = "00000000600d20c1" ]; then
         pass "F-020 the demo returned, magic 0x600d20c1"
@@ -1880,6 +1881,16 @@ unit_f020() {
         pass "F-020 GS and cpu_current agree, the function adds nothing to GS"
     else
         fail "F-020 %gs:0x10 holds 0x$vgs but cpu_current returned 0x$vptr"
+    fi
+
+    # the symbol is a physical address and RIP-relative code runs in the kernel
+    # window: two aliases, one block. If these ever differ the mapping is wrong,
+    # not cpu_current.
+    got=$(printf '%s' "$valias" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-020 the identity alias and the kernel window alias are one block"
+    else
+        fail "F-020 the two aliases disagree: 0x$valias against 0x$vexp"
     fi
 }
 case "${1:-all}" in

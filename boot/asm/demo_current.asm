@@ -9,6 +9,7 @@
     global demo_current_again
     global demo_current_gs
     global demo_current_expected
+    global demo_current_alias
 
     extern cpu_local_init
     extern cpu_current
@@ -36,9 +37,18 @@ demo_current_run:
     mov rax, [gs:CPU_SELF]
     mov [rel demo_current_gs], rax
 
-    ; where the linker put the block, computed by the demo rather than by the test
-    lea rcx, [rel g_cpu_locals]
+    ; the address C sees. The symbol holds the physical address the linker wrote
+    ; into the image, which is the alias every absolute reference in the kernel
+    ; uses; the demo must compare against that and not against its own idea.
+    mov rcx, g_cpu_locals
     mov [rel demo_current_expected], rcx
+
+    ; and the same block through the other alias, the one the CPU is running at:
+    ; RIP-relative code lands in the kernel window, absolute references land in
+    ; the identity map, and both must reach the same 64 bytes
+    lea r8, [rel g_cpu_locals]
+    mov rax, [r8 + CPU_SELF]
+    mov [rel demo_current_alias], rax
 
     mov rax, 0x600D20C1
     mov [rel demo_current_magic], rax
@@ -53,5 +63,6 @@ demo_current_ptr:      dq 0
 demo_current_again:    dq 0
 demo_current_gs:       dq 0
 demo_current_expected: dq 0
+demo_current_alias:    dq 0
 
 section .note.GNU-stack noalloc noexec nowrite progbits
