@@ -18,7 +18,9 @@
  * The order is not decoration: sysret and iretq both derive the SS selector from
  * the CS selector by adding 8, so USER_DS must sit before USER_CS. */
 
-#include "cpu_local.h"`n#include "gdt_tss.h"`n#include "kernel/kernel_main.h"
+#include "cpu_local.h"
+#include "gdt_tss.h"
+#include "kernel/kernel_main.h"
 
 /* limit 0xFFFF with G=0: the limit is not consulted in 64-bit mode, the value is
  * the one ET-02 fixes, and keeping it identical across the four static entries
@@ -82,7 +84,15 @@ void gdt_init(void)
  * itself, every port would be granted, and Ring 3 could touch the hardware
  * directly. Zero then 104, in that order, on purpose. */
 
-tss64_t tss64[MAX_CPUS] __attribute__((aligned(16)));
+/* The one field that must be right before any C runs. The boot path loads the task
+ * register pointing at this array long before tss_init is reached, and a segment
+ * whose iopb_offset is zero claims an I/O bitmap starting at offset 0: the bitmap
+ * would be the TSS itself, every port granted, Ring 3 free to touch the hardware.
+ * So the offset is part of the image, not of the initialisation, and tss_init only
+ * has to preserve it when it clears the rest. */
+tss64_t tss64[MAX_CPUS] __attribute__((aligned(16))) = {
+    [0 ... MAX_CPUS - 1] = { .iopb_offset = (uint16_t)sizeof(tss64_t) },
+};
 
 void tss_init(cpu_id_t cpu_id)
 {
