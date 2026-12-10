@@ -934,3 +934,55 @@ TR still names 0x28; the TSS descriptor is still valid; the GS base survives.
 
 Result: fifteen `[ PASS ]` for F-021, ninety-five for the suite. Global green,
 F-001 to F-021.
+
+## F-022 - tss_init, the segment owned by C
+
+Files: `kernel/arch/x86_64/include/gdt_tss.h`,
+`kernel/arch/x86_64/gdt_tss.c`, `boot/asm/gdt.asm`, `boot/asm/demo_tss.asm`,
+`boot/asm/kernel_entry.asm`, `Makefile`, `tests/unit_test.sh` (`unit_f022`).
+
+What it does: builds one 104-byte TSS per CPU, writes its 16-byte descriptor into
+slots 5 and 6 of `gdt64`, loads the task register with selector 0x28 and records
+the segment in `cpu_local.tss`.
+
+The TSS moves from assembly to C. It was a static label in `gdt.asm` because the
+32-bit stage needed a valid segment before C existed; from here on it is
+`tss64_t tss64[MAX_CPUS]` and the assembly keeps only an `extern` for the boot
+path. One owner, no second copy to drift.
+
+The field that must be right before any C runs is `iopb_offset`. A zeroed TSS says
+its I/O bitmap starts at offset 0, which means the bitmap is the TSS itself: every
+port open, Ring 3 free to touch the hardware. The boot path loads the task register
+long before `tss_init` is reached, so the offset belongs to the image, not to the
+initialisation: the array is statically initialised with
+`[0 ... MAX_CPUS - 1] = { .iopb_offset = sizeof(tss64_t) }`, and `tss_init` clears
+the segment and then writes the same value again.
+
+The descriptor is written field by field through a `tss_descriptor_t` pointer, not
+by shifting a constant: limit 0x67, base split over the six fields of section 2.1,
+access 0x89, granularity 0. The busy bit is zero when it is written, because `ltr`
+refuses a descriptor that is already busy; the processor sets 0x8b afterwards, and
+the test accepts either value as proof that the load happened.
+
+Every field is placed by a named offset and every size is a static assertion:
+`gdt_entry_t` 8, `tss_descriptor_t` 16, `tss64_t` 104, `iopb_offset` at 102,
+`ist[7]` at 36. A hardware structure whose layout is only checked at run time is a
+structure that is wrong somewhere unnoticed.
+
+The defect this unit found was in its own paperwork. `unit_f008` asserted
+`iopb_offset == 0x0068` because the assembly TSS carried `dw 104` in the image.
+Once the array moved to `.bss` the field was zero until `tss_init` ran, and
+`tss_init` is not yet part of the boot sequence -- so the assertion turned red for
+a reason that was real, not cosmetic: at boot the loaded TSS described an I/O
+bitmap inside itself. Both readings are now correct at once: the value is in the
+image, so `F-008` sees 0x68 without any initialisation having run, and `F-022`
+still checks that `tss_init` writes it.
+
+Testing: `tss64` is 3328 bytes and 16-byte aligned; `str` returns 0x28; the
+descriptor limit is 0x67; the descriptor is present, 64-bit, type 0x89 or busy
+0x8b; its base, reassembled from the six fields, is the address of the segment;
+`cpu_local.tss` holds the same value; `rsp0` and the seven IST slots are zero; the
+GS base still points at the per-CPU block after both initialisations.
+
+Result: twelve `[ PASS ]` for F-022, one hundred and seven for the suite. Global
+green, F-001 to F-022.

@@ -32,6 +32,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-019 | `cpu_local_init` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-019` | green |
 | F-020 | `cpu_current` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-020` | green |
 | F-021 | `gdt_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-021` | green |
+| F-022 | `tss_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-022` | green |
 
 ## Working environment
 
@@ -72,7 +73,27 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-022 and beyond, nothing written.
+Not yet verified: F-023 and beyond, nothing written.
+## Notes on F-022
+
+The TSS is now C storage, `tss64[MAX_CPUS]`, one segment per CPU, and the
+assembly keeps only an `extern` for the boot path.
+
+`iopb_offset` is initialised in the image, not in `tss_init`. A zeroed TSS claims
+an I/O bitmap at offset 0 -- the bitmap would be the TSS itself, every port
+granted to Ring 3. The boot path loads the task register before C runs, so the
+offset cannot wait for `tss_init`; the initialiser sets it and `tss_init` restates
+it after clearing.
+
+The descriptor is written field by field through `tss_descriptor_t`: 0x89 while
+`ltr` runs, 0x8b after the processor marks it busy. The test accepts both.
+
+`unit_f008` was reading the value from the assembly segment; it now reads the same
+value from the image, so both units are correct without either one deferring.
+
+Result: twelve `[ PASS ]` for F-022, one hundred and seven for the suite. Global
+green, F-001 to F-022.
+
 ## Notes on F-021
 
 `gdt_init` rewrites the same `gdt64` the boot path built (seven entries, limit
