@@ -18,7 +18,7 @@
  * The order is not decoration: sysret and iretq both derive the SS selector from
  * the CS selector by adding 8, so USER_DS must sit before USER_CS. */
 
-#include "gdt_tss.h"
+#include "cpu_local.h"`n#include "gdt_tss.h"`n#include "kernel/kernel_main.h"
 
 /* limit 0xFFFF with G=0: the limit is not consulted in 64-bit mode, the value is
  * the one ET-02 fixes, and keeping it identical across the four static entries
@@ -66,4 +66,67 @@ void gdt_init(void)
     descriptor.base = (uint64_t)(uintptr_t)gdt64;
 
     load_gdt(&descriptor);
+}
+/* F-022 tss_init.
+ *
+ * One TSS per CPU, in .bss. It is not a structure the kernel reads: the CPU reads
+ * it, on the way from Ring 3 to Ring 0, to find the stack to switch to and the
+ * IST slot of the fault it is delivering. Everything the kernel cares about in it
+ * is rsp0, which changes on every context switch, and the IST entries, which
+ * never change after boot.
+ *
+ * The segment is zeroed first and then given the one field that is not allowed to
+ * be zero: iopb_offset. Pointing it at the end of the structure is how the
+ * architecture is told there is no I/O bitmap at all, and a zeroed TSS would
+ * otherwise claim a bitmap starting at offset 0 -- the bitmap would be the TSS
+ * itself, every port would be granted, and Ring 3 could touch the hardware
+ * directly. Zero then 104, in that order, on purpose. */
+
+tss64_t tss64[MAX_CPUS] __attribute__((aligned(16)));
+
+void tss_init(cpu_id_t cpu_id)
+{
+    /* an index past the table is a mistake in the code that brought this CPU up,
+     * and it is the same contract as cpu_local_init: nothing to return, nothing
+     * touched */
+    if ((uint32_t)cpu_id >= (uint32_t)MAX_CPUS) {
+        return;
+    }
+
+    tss64_t *tss = &tss64[cpu_id];
+
+    /* byte by byte, the way cpu_local_init clears its block: no memset in a
+     * kernel that does not link a library yet */
+    uint8_t *bytes = (uint8_t *)tss;
+    for (uint32_t i = 0; i < sizeof(tss64_t); ++i) {
+        bytes[i] = 0;
+    }
+
+    /* no bitmap: in and out from Ring 3 fault, which is the behaviour a game
+     * engine wants and the one the sheet fixes */
+    tss->iopb_offset = (uint16_t)sizeof(tss64_t);
+
+    /* the descriptor, written through the field layout of section 2.1 rather than
+     * by shifting bits: the six base fields are exactly the six places the
+     * architecture splits a 64-bit address into */
+    tss_descriptor_t *descriptor = (tss_descriptor_t *)&gdt64[GDT_TSS_OFFSET / sizeof(uint64_t)];
+    uint64_t base = (uint64_t)(uintptr_t)tss;
+
+    descriptor->limit_low = (uint16_t)(sizeof(tss64_t) - 1U); /* 0x67, 104 bytes */
+    descriptor->base_low = (uint16_t)(base & 0xFFFFU);
+    descriptor->base_mid = (uint8_t)((base >> 16) & 0xFFU);
+    descriptor->access = 0x89U; /* present, DPL 0, type 9: available 64-bit TSS */
+    descriptor->granularity = 0x00U; /* byte granularity, the limit is a byte count */
+    descriptor->base_high = (uint8_t)((base >> 24) & 0xFFU);
+    descriptor->base_upper = (uint32_t)(base >> 32);
+    descriptor->reserved = 0U;
+
+    /* ltr refuses a descriptor whose busy bit is set, so the 0x89 written just
+     * above is what makes this legal even when the task register already points
+     * at this slot; after it, the processor sets the bit to 0x8b itself */
+    load_tr();
+
+    /* the block of F-019 keeps the address, so that a later path that needs the
+     * TSS of the running CPU does not have to recompute an index */
+    cpu_current()->tss = (uint64_t)(uintptr_t)tss;
 }

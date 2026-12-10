@@ -7,7 +7,10 @@
 #ifndef GEOS_ARCH_X86_64_GDT_TSS_H
 #define GEOS_ARCH_X86_64_GDT_TSS_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+#include "types.h"
 
 /* the ten bytes lgdt and lidt read: a 16 bit limit then a 64 bit base, packed so
  * that the hardware sees limit at offset 0 and base at offset 2 */
@@ -23,7 +26,69 @@ _Static_assert(sizeof(gdtr_t) == 10, "gdtr_t is the ten bytes lgdt reads");
  * because the 32-bit path needs it before any C exists, and rewritten here. */
 #define GDT_ENTRY_COUNT 7
 
+/* byte offsets inside the table, the values the sheet quotes: the TSS descriptor
+ * is the last two entries of 8 bytes each */
+#define GDT_TSS_OFFSET   0x28
+#define GDT_TSS_OFFSET_HI 0x30
+
 extern uint64_t gdt64[GDT_ENTRY_COUNT];
+
+/* One descriptor of eight bytes, as section 2.1 lays it out. Only ever written
+ * whole: the hardware reads the eight bytes as one value. */
+typedef struct __attribute__((packed)) {
+    uint16_t limit_low;
+    uint16_t base_low;
+    uint8_t base_mid;
+    uint8_t access;
+    uint8_t granularity;
+    uint8_t base_high;
+} gdt_entry_t;
+
+_Static_assert(sizeof(gdt_entry_t) == 8, "gdt_entry_t is the eight bytes the CPU reads");
+
+/* The 16 byte TSS descriptor, the only two-slot entry in the table: the fields
+ * of gdt_entry_t followed by the high half of the base and four reserved bytes. */
+typedef struct __attribute__((packed)) {
+    uint16_t limit_low;
+    uint16_t base_low;
+    uint8_t base_mid;
+    uint8_t access;
+    uint8_t granularity;
+    uint8_t base_high;
+    uint32_t base_upper;
+    uint32_t reserved;
+} tss_descriptor_t;
+
+_Static_assert(sizeof(tss_descriptor_t) == 16, "a TSS descriptor occupies two slots");
+
+/* The task state segment, 104 bytes, one per CPU. Every field is reserved except
+ * rsp0, the IST slots and the I/O bitmap offset; there is no bitmap, and
+ * iopb_offset = 104 says so, which is what makes in/out fault in Ring 3 instead
+ * of silently granting access to every port. */
+typedef struct __attribute__((packed)) {
+    uint32_t reserved0;
+    uint64_t rsp0;
+    uint64_t rsp1;
+    uint64_t rsp2;
+    uint64_t reserved1;
+    uint64_t ist[7];
+    uint64_t reserved2;
+    uint16_t reserved3;
+    uint16_t iopb_offset;
+} tss64_t;
+
+_Static_assert(sizeof(tss64_t) == 104, "tss64_t is the size the hardware walks");
+_Static_assert(offsetof(tss64_t, rsp0) == 4, "rsp0 is at offset 4");
+_Static_assert(offsetof(tss64_t, ist) == 36, "IST1 is at offset 36");
+_Static_assert(offsetof(tss64_t, iopb_offset) == 102, "iopb_offset is at 102");
+
+/* one TSS per CPU, addressed by cpu_id */
+extern tss64_t tss64[];
+
+/* Zero this CPU's TSS, put the I/O bitmap offset past the end of the structure,
+ * write the descriptor into the table and load the task register. The caller has
+ * already run gdt_init and cpu_local_init on this CPU. */
+void tss_init(cpu_id_t cpu_id);
 
 /* Rebuild the five static descriptors from the values of ET-02, load the table
  * and reload every segment register from it. The TSS descriptor occupying the
@@ -34,5 +99,9 @@ void gdt_init(void);
  * Reused rather than duplicated, so that there is one sequence that reloads
  * segments in the kernel and it is the one already exercised at boot. */
 void load_gdt(const gdtr_t *descriptor);
+
+/* F-008, boot/asm/gdt.asm: ltr with TSS_SEL. Refuses a descriptor whose busy bit
+ * is already set, so the descriptor must be written first and written clear. */
+void load_tr(void);
 
 #endif /* GEOS_ARCH_X86_64_GDT_TSS_H */

@@ -2079,6 +2079,155 @@ unit_f021() {
         fail "F-021 GS now reads 0x$vgs, the block is at 0x$want"
     fi
 }
+unit_f022() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$8 == "tss_init" { print $2; exit }')" ]; then
+        fail "F-022 tss_init absent from the image"
+        return
+    fi
+
+    # 32 CPUs of 104 bytes: the array and the structure checked in one number
+    local tsize tbase
+    tsize=$(readelf -sW "$ELF" | awk '$8 == "tss64" { print $3; exit }')
+    tbase=$(readelf -sW "$ELF" | awk '$8 == "tss64" { print $2; exit }')
+    if [ "$tsize" = "3328" ]; then
+        pass "F-022 tss64 is 32 segments of 104 bytes, 3328 in all"
+    else
+        fail "F-022 tss64 is $tsize bytes, expected 3328"
+    fi
+
+    if [ $((0x$(printf '%s' "$tbase" | sed 's/.*\(..\)$/\1/') & 0xF)) -eq 0 ]; then
+        pass "F-022 tss64 is 16-byte aligned"
+    else
+        fail "F-022 tss64 is not 16-byte aligned: 0x$tbase"
+    fi
+
+    if objdump -d --disassemble=tss_init "$ELF" 2>/dev/null | grep -q '<load_tr>'; then
+        pass "F-022 tss_init loads the task register through load_tr"
+    else
+        fail "F-022 tss_init never calls load_tr"
+    fi
+
+    local demo=build/tss_demo
+    rm -rf "$demo"
+    if ! make TSS_DEMO=1 BUILD="$demo" iso > "$BUILD/f022_build.log" 2>&1; then
+        fail "F-022 demo image did not build, see $BUILD/f022_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_tss_magic demo_tss_tr demo_tss_iopb demo_tss_rsp0 \
+             demo_tss_ist0 demo_tss_limit demo_tss_access demo_tss_base \
+             demo_tss_gs demo_tss_block; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-022 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f022.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vtr viopb vrsp0 vist0 vlimit vaccess vbase vgs vblock
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vtr=$(printf '%s\n' "$v" | sed -n 2p)
+    viopb=$(printf '%s\n' "$v" | sed -n 3p)
+    vrsp0=$(printf '%s\n' "$v" | sed -n 4p)
+    vist0=$(printf '%s\n' "$v" | sed -n 5p)
+    vlimit=$(printf '%s\n' "$v" | sed -n 6p)
+    vaccess=$(printf '%s\n' "$v" | sed -n 7p)
+    vbase=$(printf '%s\n' "$v" | sed -n 8p)
+    vgs=$(printf '%s\n' "$v" | sed -n 9p)
+    vblock=$(printf '%s\n' "$v" | sed -n 10p)
+
+    if [ "$vmagic" = "00000000600d22e1" ]; then
+        pass "F-022 the demo returned, magic 0x600d22e1"
+    else
+        fail "F-022 demo did not complete, magic 0x$vmagic"
+        return
+    fi
+
+    if [ "$vtr" = "0000000000000028" ]; then
+        pass "F-022 the task register names 0x28, the TSS descriptor"
+    else
+        fail "F-022 tr is 0x$vtr, expected 0x28"
+    fi
+
+    # zero then 104: a zeroed TSS with a bitmap at offset 0 would grant every port
+    if [ "$viopb" = "0000000000000068" ]; then
+        pass "F-022 iopb_offset is 104, past the end, so there is no bitmap"
+    else
+        fail "F-022 iopb_offset is 0x$viopb, expected 0x68"
+    fi
+
+    if [ "$vrsp0" = "0000000000000000" ] && [ "$vist0" = "0000000000000000" ]; then
+        pass "F-022 rsp0 and the IST slots start zeroed, as a fresh segment"
+    else
+        fail "F-022 rsp0 0x$vrsp0 ist0 0x$vist0, both should be 0"
+    fi
+
+    if [ "$vlimit" = "0000000000000067" ]; then
+        pass "F-022 the descriptor limit is 0x67, 104 bytes"
+    else
+        fail "F-022 descriptor limit is 0x$vlimit, expected 0x67"
+    fi
+
+    # ltr sets the busy bit, so 0x8b after the call is 0x89 correctly written
+    if [ "$vaccess" = "0000000000000089" ] || [ "$vaccess" = "000000000000008b" ]; then
+        pass "F-022 the descriptor is a present 64-bit TSS, 0x89 or busy 0x8b"
+    else
+        fail "F-022 descriptor access byte is 0x$vaccess"
+    fi
+
+    local want
+    want=$(readelf -sW "$demo/geos.elf" | awk '$8 == "tss64" { print $2; exit }' | sed 's/^0*//')
+    [ -n "$want" ] || want=0
+
+    local got
+    got=$(printf '%s' "$vbase" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-022 the descriptor's base, reassembled, is the segment of CPU 0"
+    else
+        fail "F-022 descriptor base 0x$vbase, tss64 is at 0x$want"
+    fi
+
+    # and the address the block keeps, which later code will use instead of an index
+    got=$(printf '%s' "$vblock" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-022 cpu_local.tss holds the same segment"
+    else
+        fail "F-022 cpu_local.tss is 0x$vblock, tss64 is at 0x$want"
+    fi
+
+    want=$(readelf -sW "$demo/geos.elf" | awk '$8 == "g_cpu_locals" { print $2; exit }' | sed 's/^0*//')
+    [ -n "$want" ] || want=0
+    got=$(printf '%s' "$vgs" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-022 the GS base still points at the block after both inits"
+    else
+        fail "F-022 GS reads 0x$vgs, the block is at 0x$want"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2101,7 +2250,8 @@ case "${1:-all}" in
     F-019|f019) unit_f019 ;;
     F-020|f020) unit_f020 ;;
     F-021|f021) unit_f021 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021 ;;
+    F-022|f022) unit_f022 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -47,16 +47,10 @@ boot_gdt_descriptor:
     dw gdt64_end - gdt64 - 1
     dq gdt64 + KERNEL_VIRT_BASE
 
-section .data
-; F-008 TSS, 104 bytes exactly. iopb_offset = 104 means there is no I/O bitmap,
-; so in/out are refused to Ring 3 instead of being granted by a zeroed field that
-; would point the bitmap at the start of the structure. rsp0 and the IST slots
-; stay zero until tss_init (F-022) fills them per CPU.
-align 16
-global tss64
-tss64:
-    times 102 db 0
-    dw 104
+; F-022 owns the TSS now: the 104-byte structure per CPU lives in gdt_tss.c, and
+; the descriptor is written there through the field layout of section 2.1. The
+; boot path still needs the symbol, because it writes the CPU 0 descriptor before
+; any C runs and then loads the task register.
 
 section .text
 bits 64

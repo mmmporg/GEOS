@@ -71,6 +71,10 @@ extern demo_current_run
 extern demo_gdt_run
 %endif
 
+%ifdef TSS_DEMO
+extern demo_tss_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -189,6 +193,10 @@ kernel_entry:
 %ifdef GDT_DEMO
     ; test build only: the table rebuilt in C and reloaded, then read back
     call demo_gdt_run
+%endif
+%ifdef TSS_DEMO
+    ; test build only: gdt_init then tss_init, and the TSS read back
+    call demo_tss_run
 %endif
 
     mov rdi, rbx
