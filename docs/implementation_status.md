@@ -33,6 +33,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-020 | `cpu_current` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-020` | green |
 | F-021 | `gdt_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-021` | green |
 | F-022 | `tss_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-022` | green |
+| F-023 | `tss_set_rsp0` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-023` | green |
 
 ## Working environment
 
@@ -73,7 +74,24 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-023 and beyond, nothing written.
+Not yet verified: F-024 and beyond, nothing written.
+## Notes on F-023
+
+`tss_set_rsp0` is a single store, `tss64[cpu].rsp0 = value`, and that is all it
+should ever be: the field is read by iretq, not by the kernel.
+
+The store is unaligned by construction (offset 4) and still atomic in practice:
+16-byte aligned segments put the eight bytes inside the first half of a cache
+line, so no store can be split there.
+
+Out of range, nothing is written. A write past the array would corrupt whatever
+follows it, which is a worse outcome than a stack that was never updated.
+
+The test checks the displacement against `tss64` rather than against `0x4`,
+because `-mcmodel=kernel` folds the base into the displacement.
+
+Result: ten `[ PASS ]` for F-023, one hundred and seventeen for the suite. Global
+green, F-001 to F-023.
 ## Notes on F-022
 
 The TSS is now C storage, `tss64[MAX_CPUS]`, one segment per CPU, and the

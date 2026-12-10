@@ -986,3 +986,40 @@ GS base still points at the per-CPU block after both initialisations.
 
 Result: twelve `[ PASS ]` for F-022, one hundred and seven for the suite. Global
 green, F-001 to F-022.
+
+## F-023 - tss_set_rsp0, the stack the next entry finds
+
+Files: `kernel/arch/x86_64/include/gdt_tss.h`,
+`kernel/arch/x86_64/gdt_tss.c`, `boot/asm/demo_rsp0.asm`,
+`boot/asm/kernel_entry.asm`, `Makefile`, `tests/unit_test.sh` (`unit_f023`).
+
+What it does: writes `rsp0` of one CPU's TSS, and nothing else.
+
+One store, and the function is over. The iretq that returns from an interrupt or a
+syscall takes RSP from this field, so its value is the ring 0 stack of the thread
+that is about to run; `switch_to` rewrites it on every change of thread and no
+other code touches it, which is the whole contract of PC-13.
+
+The store is unaligned, and that is worth stating rather than hiding. The hardware
+layout puts `rsp0` at offset 4 of a packed structure, so the eight bytes start on a
+four-byte boundary. Every TSS is 16-byte aligned and the field ends at offset 11,
+so the write never straddles a cache line and the processor performs it as one
+store it cannot split. No lock, no barrier, no assembly: the caller is not
+preemptible.
+
+An index past the table writes nothing. A store into whatever follows the array
+would be a worse failure than a missing one, and the guard costs one compare on a
+path that runs once per thread switch.
+
+Testing: the disassembly holds exactly one store of the argument and its address
+is `tss64 + 4`. The offset is computed against the symbol, not against a literal,
+because `-mcmodel=kernel` folds the array base into the displacement -- the first
+version of this test looked for `0x4(` and failed on a function that was perfectly
+correct, which is a reminder that a test may be wrong about the code generator
+without being wrong about the code. The demo then gives CPU 0 and CPU 1 different
+stacks, reads both back, follows `cpu_local.tss` to the same field, checks that
+`iopb_offset` is still 104 and the IST slots still zero, and finally aims an index
+of 64 at the table: neither CPU 0 nor the last segment moves.
+
+Result: ten `[ PASS ]` for F-023, one hundred and seventeen for the suite. Global
+green, F-001 to F-023.
