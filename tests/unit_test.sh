@@ -1648,6 +1648,138 @@ unit_f018() {
         fail "F-018 capture differs at byte $(cmp "$want" "$cap" 2>/dev/null | awk '{ print $5 }' | tr -d ',')"
     fi
 }
+# F-019 cpu_local_init
+# test_f019_layout: one 64-byte block per CPU, 64-byte aligned, in the image
+# test_f019_gs: after the call the hardware holds the block in both halves of GS
+#   and the block holds its own address, its index and the APIC id of this CPU
+unit_f019() {
+    require_tools
+
+    local sym size base
+    sym=$(readelf -sW "$ELF" | awk '$8 == "cpu_local_init" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-019 cpu_local_init absent from the image"
+        return
+    fi
+
+    size=$(readelf -sW "$ELF" | awk '$8 == "g_cpu_locals" { print $3; exit }')
+    base=$(readelf -sW "$ELF" | awk '$8 == "g_cpu_locals" { print $2; exit }')
+
+    if [ "$size" = "2048" ]; then
+        pass "F-019 g_cpu_locals is 32 blocks of 64 bytes, 2048 in all"
+    else
+        fail "F-019 g_cpu_locals is $size bytes, expected 2048"
+    fi
+
+    # the low six bits of the address have to be zero: each block owns whole
+    # cache lines, or two CPUs would write into the same line on every syscall
+    if [ $((0x$(printf '%s' "$base" | sed 's/.*\(..\)$/\1/') & 0x3F)) -eq 0 ]; then
+        pass "F-019 g_cpu_locals is 64-byte aligned"
+    else
+        fail "F-019 g_cpu_locals is not 64-byte aligned: 0x$base"
+    fi
+
+    local km
+    km=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
+    if objdump -d --start-address=$((0x$km)) --stop-address=$((0x$km + 0x160)) "$ELF" 2>/dev/null \
+        | grep -q '<cpu_local_init>'; then
+        pass "F-019 kernel_main gives the CPU its block before the sequence"
+    else
+        fail "F-019 kernel_main never calls cpu_local_init"
+    fi
+
+    local demo=build/local_demo
+    rm -rf "$demo"
+    if ! make LOCAL_DEMO=1 BUILD="$demo" iso > "$BUILD/f019_build.log" 2>&1; then
+        fail "F-019 demo image did not build, see $BUILD/f019_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_local_magic demo_gs_base demo_kernel_gs_base demo_self demo_index demo_lapic demo_preempt; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-019 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f019.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 1
+        done
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vgs vkgs vself vidx vlapic vpreempt
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vgs=$(printf '%s\n' "$v" | sed -n 2p)
+    vkgs=$(printf '%s\n' "$v" | sed -n 3p)
+    vself=$(printf '%s\n' "$v" | sed -n 4p)
+    vidx=$(printf '%s\n' "$v" | sed -n 5p)
+    vlapic=$(printf '%s\n' "$v" | sed -n 6p)
+    vpreempt=$(printf '%s\n' "$v" | sed -n 7p)
+
+    if [ "$vmagic" = "00000000600d19c1" ]; then
+        pass "F-019 the demo returned, magic 0x600d19c1"
+    else
+        fail "F-019 demo did not complete, magic 0x$vmagic"
+    fi
+
+    # the linker's idea of the block address against the CPU's, through both MSRs
+    local want
+    want=$(printf '%s' "$base" | sed 's/^0*//')
+    [ -n "$want" ] || want=0
+
+    local got
+    got=$(printf '%s' "$vgs" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-019 GS_BASE holds the block, read back from the MSR"
+    else
+        fail "F-019 GS_BASE is 0x$vgs, the block is at 0x$base"
+    fi
+
+    got=$(printf '%s' "$vkgs" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-019 KERNEL_GS_BASE holds the same value, swapgs is a no-op at boot"
+    else
+        fail "F-019 KERNEL_GS_BASE is 0x$vkgs, the block is at 0x$base"
+    fi
+
+    got=$(printf '%s' "$vself" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-019 self_ptr points at the block itself"
+    else
+        fail "F-019 self_ptr is 0x$vself, the block is at 0x$base"
+    fi
+
+    if [ "$vidx" = "0000000000000000" ] && [ "$vpreempt" = "0000000000000000" ]; then
+        pass "F-019 cpu_index is 0 and preempt_count starts at 0"
+    else
+        fail "F-019 cpu_index 0x$vidx preempt_count 0x$vpreempt"
+    fi
+
+    # QEMU boots CPU 0 with APIC id 0, and CPUID.01H must say so
+    if [ "$vlapic" = "0000000000000000" ]; then
+        pass "F-019 lapic_id read from CPUID is 0, as APIC id 0 of QEMU expects"
+    else
+        fail "F-019 lapic_id is 0x$vlapic, expected 0"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1667,7 +1799,8 @@ case "${1:-all}" in
     F-016|f016) unit_f016 ;;
     F-017|f017) unit_f017 ;;
     F-018|f018) unit_f018 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018 ;;
+    F-019|f019) unit_f019 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
