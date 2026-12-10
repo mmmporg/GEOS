@@ -1893,6 +1893,176 @@ unit_f020() {
         fail "F-020 the two aliases disagree: 0x$valias against 0x$vexp"
     fi
 }
+unit_f021() {
+    require_tools
+
+    local c dsize
+    c=$(readelf -sW "$ELF" | awk '$8 == "gdt_init" { print $2; exit }')
+    if [ -z "$c" ]; then
+        fail "F-021 gdt_init absent from the image"
+        return
+    fi
+
+    # the table the 32-bit path loaded is 7 entries, TSS descriptor included
+    dsize=$(readelf -sW "$ELF" | awk '$8 == "gdt64" { print $3; exit }')
+    if [ "$dsize" = "56" ]; then
+        pass "F-021 gdt64 holds seven entries, the TSS descriptor taking two"
+    else
+        fail "F-021 gdt64 is $dsize bytes, expected 56"
+    fi
+
+    # lgdt lives in load_gdt (F-005); what this unit must show is that the C side
+    # goes through it rather than writing a second reload sequence of its own
+    if objdump -d --disassemble=gdt_init "$ELF" 2>/dev/null | grep -q '<load_gdt>'; then
+        pass "F-021 gdt_init reloads through load_gdt, one sequence in the kernel"
+    else
+        fail "F-021 gdt_init never calls load_gdt"
+    fi
+
+    local demo=build/gdt_demo
+    rm -rf "$demo"
+    if ! make GDT_DEMO=1 BUILD="$demo" iso > "$BUILD/f021_build.log" 2>&1; then
+        fail "F-021 demo image did not build, see $BUILD/f021_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_gdt_magic demo_gdt_sgdt_limit demo_gdt_sgdt_base demo_gdt_cs \
+             demo_gdt_ds demo_gdt_es demo_gdt_ss demo_gdt_tr demo_gdt_e0 \
+             demo_gdt_e1 demo_gdt_e2 demo_gdt_e3 demo_gdt_e4 \
+             demo_gdt_tss_access demo_gdt_gs_after; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-021 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f021.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vlimit vbase vcs vds ves vss vtr ve0 ve1 ve2 ve3 ve4 vtss vgs
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vlimit=$(printf '%s\n' "$v" | sed -n 2p)
+    vbase=$(printf '%s\n' "$v" | sed -n 3p)
+    vcs=$(printf '%s\n' "$v" | sed -n 4p)
+    vds=$(printf '%s\n' "$v" | sed -n 5p)
+    ves=$(printf '%s\n' "$v" | sed -n 6p)
+    vss=$(printf '%s\n' "$v" | sed -n 7p)
+    vtr=$(printf '%s\n' "$v" | sed -n 8p)
+    ve0=$(printf '%s\n' "$v" | sed -n 9p)
+    ve1=$(printf '%s\n' "$v" | sed -n 10p)
+    ve2=$(printf '%s\n' "$v" | sed -n 11p)
+    ve3=$(printf '%s\n' "$v" | sed -n 12p)
+    ve4=$(printf '%s\n' "$v" | sed -n 13p)
+    vtss=$(printf '%s\n' "$v" | sed -n 14p)
+    vgs=$(printf '%s\n' "$v" | sed -n 15p)
+
+    if [ "$vmagic" = "00000000600d21d1" ]; then
+        pass "F-021 the demo returned, magic 0x600d21d1"
+    else
+        fail "F-021 demo did not complete, magic 0x$vmagic"
+        return
+    fi
+
+    # the five static descriptors, byte for byte, as ET-02 fixes them
+    if [ "$ve0" = "0000000000000000" ]; then
+        pass "F-021 slot 0 is the null descriptor the CPU requires"
+    else
+        fail "F-021 slot 0 is 0x$ve0"
+    fi
+
+    if [ "$ve1" = "00a09a000000ffff" ]; then
+        pass "F-021 0x08 is kernel code, access 0x9a, L=1"
+    else
+        fail "F-021 slot 1 is 0x$ve1"
+    fi
+
+    if [ "$ve2" = "000092000000ffff" ]; then
+        pass "F-021 0x10 is kernel data, access 0x92, granularity 0 as ET-02 says"
+    else
+        fail "F-021 slot 2 is 0x$ve2"
+    fi
+
+    if [ "$ve3" = "0000f2000000ffff" ]; then
+        pass "F-021 0x18 is user data, DPL 3, and comes before user code"
+    else
+        fail "F-021 slot 3 is 0x$ve3"
+    fi
+
+    if [ "$ve4" = "00a0fa000000ffff" ]; then
+        pass "F-021 0x20 is user code, access 0xfa, L=1"
+    else
+        fail "F-021 slot 4 is 0x$ve4"
+    fi
+
+    # what the processor was actually told, read back with sgdt
+    if [ "$vlimit" = "0000000000000037" ]; then
+        pass "F-021 the loaded table has limit 0x37, seven entries"
+    else
+        fail "F-021 sgdt reports limit 0x$vlimit, expected 0x37"
+    fi
+
+    local want
+    want=$(readelf -sW "$demo/geos.elf" | awk '$8 == "gdt64" { print $2; exit }' | sed 's/^0*//')
+    [ -n "$want" ] || want=0
+    local got
+    got=$(printf '%s' "$vbase" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-021 sgdt base is gdt64, the table C wrote into"
+    else
+        fail "F-021 sgdt base is 0x$vbase, gdt64 is at 0x$want"
+    fi
+
+    # the reload itself
+    if [ "$vcs" = "0000000000000008" ] && [ "$vds" = "0000000000000010" ] \
+        && [ "$ves" = "0000000000000010" ] && [ "$vss" = "0000000000000010" ]; then
+        pass "F-021 CS is 0x08 and DS/ES/SS are 0x10 after the reload"
+    else
+        fail "F-021 selectors cs=0x$vcs ds=0x$vds es=0x$ves ss=0x$vss"
+    fi
+
+    if [ "$vtr" = "0000000000000028" ]; then
+        pass "F-021 the task register still names 0x28"
+    else
+        fail "F-021 tr is 0x$vtr"
+    fi
+
+    # gdt_init has no business in the TSS descriptor, and a reload that quietly
+    # flattened GS base would break every syscall entry from here on
+    if [ "$vtss" = "0000000000000089" ]; then
+        pass "F-021 the TSS descriptor's type byte is untouched, still 0x89"
+    else
+        fail "F-021 the TSS descriptor was overwritten, type byte 0x$vtss"
+    fi
+
+    want=$(readelf -sW "$demo/geos.elf" | awk '$8 == "g_cpu_locals" { print $2; exit }' | sed 's/^0*//')
+    [ -n "$want" ] || want=0
+    got=$(printf '%s' "$vgs" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-021 the GS base survived the segment reload"
+    else
+        fail "F-021 GS now reads 0x$vgs, the block is at 0x$want"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1914,7 +2084,8 @@ case "${1:-all}" in
     F-018|f018) unit_f018 ;;
     F-019|f019) unit_f019 ;;
     F-020|f020) unit_f020 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020 ;;
+    F-021|f021) unit_f021 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
