@@ -63,6 +63,10 @@ extern demo_dump_run
 extern demo_local_run
 %endif
 
+%ifdef CURRENT_DEMO
+extern demo_current_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -173,6 +177,10 @@ kernel_entry:
     ; test build only: CPU 0 initialised here, before the boot path does it
     ; again through kernel_main, and the result read back
     call demo_local_run
+%endif
+%ifdef CURRENT_DEMO
+    ; test build only: cpu_current asked twice and %gs:CPU_SELF read by hand
+    call demo_current_run
 %endif
 
     mov rdi, rbx

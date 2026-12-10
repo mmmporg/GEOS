@@ -50,6 +50,8 @@ ASFLAGS  += $(if $(FMT_DEMO),-DFMT_DEMO)
 ASFLAGS  += $(if $(DUMP_DEMO),-DDUMP_DEMO)
 # test only switch: initialises CPU 0 and reads GS, the MSRs and the block back
 ASFLAGS  += $(if $(LOCAL_DEMO),-DLOCAL_DEMO)
+# test only switch: reads the block address out of GS, twice, plus the raw field
+ASFLAGS  += $(if $(CURRENT_DEMO),-DCURRENT_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

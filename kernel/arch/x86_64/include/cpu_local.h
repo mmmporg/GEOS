@@ -47,4 +47,11 @@ extern cpu_local_t g_cpu_locals[];
  * different things to swap. */
 void cpu_local_init(cpu_id_t cpu_id);
 
+/* The block of the CPU this runs on, read out of GS. Never null once F-019 has
+ * run on this CPU: the value returned is the one cpu_local_init wrote into
+ * self_ptr and into GS_BASE, so there is no window in which one is set and the
+ * other is not. Hot enough that it is a plain load and nothing else: syscall
+ * entry and any per CPU counter go through here. */
+cpu_local_t *cpu_current(void);
+
 #endif /* GEOS_ARCH_X86_64_CPU_LOCAL_H */

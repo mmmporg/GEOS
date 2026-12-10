@@ -64,3 +64,24 @@ void cpu_local_init(cpu_id_t cpu_id)
     msr_write(MSR_GS_BASE, (uint64_t)(uintptr_t)self);
     msr_write(MSR_KERNEL_GS_BASE, (uint64_t)(uintptr_t)self);
 }
+/* F-020 cpu_current.
+ * One instruction, on purpose. The block's own address sits at a fixed offset
+ * from the start of the block, so GS plus that offset is the answer and no
+ * pointer chases are needed: this is called at every syscall entry and by every
+ * per CPU counter, and anything but a load would be noticed.
+ *
+ * GS is read rather than the g_cpu_locals symbol because the symbol is the base
+ * of the array, correct only for CPU 0. The GS base is what swapgs makes correct
+ * for whichever CPU is running, which is the whole reason the block is reachable
+ * this way. */
+cpu_local_t *cpu_current(void)
+{
+    uint64_t self;
+
+    __asm__ volatile("movq %%gs:%c1, %0"
+                     : "=r"(self)
+                     : "i"(offsetof(cpu_local_t, self_ptr))
+                     : "memory");
+
+    return (cpu_local_t *)(uintptr_t)self;
+}
