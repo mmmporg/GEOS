@@ -16,11 +16,13 @@
 %endmacro
 
 %macro PDEC 1
+    PSTR fmt_space
     mov rdi, %1
     call serial_write_dec
 %endmacro
 
 %macro PHEX 1
+    PSTR fmt_space
     mov rdi, %1
     call serial_write_hex
 %endmacro
@@ -65,6 +67,7 @@ demo_fmt_run:
 section .rodata
 fmt_dec_head: db "dec:", 0
 fmt_hex_head: db "hex:", 0
+fmt_space:    db " ", 0
 fmt_eol:      db 13, 10, 0
 
 section .data

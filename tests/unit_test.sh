@@ -1551,10 +1551,9 @@ unit_f017() {
 
     # the roll-overs at 9->10, 99->100 and 0xffffffff->0x100000000, the 32-bit
     # edge, the 64-bit top, and zero printed as one digit rather than as nothing
-    local want
-    want=$(printf 'dec: 0 7 10 99 100 255 1000 4294967295 4294967296 18446744073709551615\r\nhex: 0x0 0x1 0xf 0x10 0x1234abcd 0x7fffffffffffffff 0xffffffffffffffff\r\n')
-
-    if [ -f "$cap" ] && printf '%s' "$want" | cmp -s - "$cap"; then
+    # printf feeds cmp directly: a command substitution would eat the trailing
+    # newline and the comparison would fail on a correct capture
+    if [ -f "$cap" ] && printf 'dec: 0 7 10 99 100 255 1000 4294967295 4294967296 18446744073709551615\r\nhex: 0x0 0x1 0xf 0x10 0x1234abcd 0x7fffffffffffffff 0xffffffffffffffff\r\n' | cmp -s - "$cap"; then
         pass "F-017 every value came out exact, zero as one digit, no padding"
     else
         fail "F-017 captured stream differs: $(od -An -c "$cap" 2>/dev/null | head -4 | tr '\n' ' ')"
