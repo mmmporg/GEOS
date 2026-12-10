@@ -728,3 +728,42 @@ The machine that holds this tree went offline in the middle of the unit and took
 the credentials with it, so the VM could verify but not push. Worth remembering:
 verification and delivery are two capabilities and they live on two different
 machines.
+
+## F-018 - serial_panic_dump, the ring emptied onto the port
+
+Files: `kernel/include/kernel/log.h`, `kernel/kernel_main.c`,
+`kernel/drivers/io/serial.c`, `kernel/drivers/io/include/serial.h`,
+`boot/asm/demo_dump.asm`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh` (`unit_f018`).
+
+What it does: writes the last 64 KiB of trace to the port, oldest byte first, and
+returns. The caller is `panic` and it does not return; this function does not
+care.
+
+The ring comes first. `LOG_RING_SIZE` is 65536, a power of two asserted in the
+header, and the storage is 64 KiB of bytes plus a head that counts every byte
+ever written and is never reset. The byte at position p lives at
+`ring[p & (SIZE - 1)]`, so an old byte is overwritten in place rather than the
+ring being shifted: no memmove in a kernel that is already dead.
+
+A byte ring rather than a record ring, again for the same reason: parsing is the
+one thing that must not be able to fail during a panic.
+
+`serial_put_byte` is extracted from `serial_write`, so the dump writes one byte at
+a time with no 64 KiB temporary and no formatter, and one function in the kernel
+still owns the port.
+
+Contract notes:
+
+- The port is opened if it was never opened, because a panic before the first
+  step still has a ring.
+- `head` is read once: a snapshot of the window, not a mixture of two.
+- Nothing is appended after the ring, not even a newline.
+
+Testing: two dumps in one boot. Twelve bytes dump as twelve bytes; then 70000
+bytes go through a 65536-byte ring and the dump must be the last 65536 exactly.
+The pattern is a Knuth generator modulo 65537, prime and larger than the ring, so
+no shift of the window can imitate another shift.
+
+Result: four `[ PASS ]` for F-018, sixty-four for the suite. Global green,
+F-001 to F-018.

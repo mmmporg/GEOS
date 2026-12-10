@@ -28,7 +28,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | green |
 | F-016 | `serial_write` | `drivers/io/serial.c` | `tests/unit_test.sh F-016` | green |
 | F-017 | `serial_write_hex` / `serial_write_dec` | `drivers/io/serial.c` | `tests/unit_test.sh F-017` | green |
-| F-018 | `serial_panic_dump` | `drivers/io/serial.c` | `tests/unit_test.sh F-018` | pending |
+| F-018 | `serial_panic_dump` | `drivers/io/serial.c` | `tests/unit_test.sh F-018` | green |
+| F-019 | `cpu_local_init` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-019` | pending |
 
 ## Working environment
 
@@ -69,7 +70,57 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-018 and beyond, nothing written.
+Not yet verified: F-019 and beyond, nothing written.
+## Notes on F-018
+
+`void serial_panic_dump(void)`. Writes the last 64 KiB of trace straight to the
+port, oldest byte first, and returns — the caller (`panic`, F-038) never comes
+back.
+
+The ring had to be introduced here, before its writer. A dump with nothing to
+dump cannot be tested, and the storage is small enough to state once: 64 KiB of
+bytes in `kernel_main.c`, and a `head` that counts every byte ever written and is
+never reset. `log_push` (F-039) will be the only writer; this unit is the only
+reader, and it reads once.
+
+Byte ring, not record ring. A record ring would need the dump to parse, which is
+the one thing that must not be able to fail on a dying kernel. Bytes go in, bytes
+come out, and the reader sees the last few log lines in the order they were
+written because the writers put their line ends in the ring themselves.
+
+The shape is `(start + i) & (LOG_RING_SIZE - 1)` with `start = head - min(head,
+SIZE)`. Two consequences worth stating: the size must be a power of two, which is
+asserted in the header, and `head` may be any value at all, so the whole thing
+works whether the ring has wrapped once or a thousand times.
+
+Why `head` is read once. On one CPU nothing can move it during the dump. On many,
+a CPU that is still alive may append while we print, and then the honest promise
+is a snapshot of the window as it was when the dump began, not a mixture of two
+windows. Reading it once also removes the only loop invariant that could change
+under our feet.
+
+`serial_put_byte` was extracted from `serial_write` for this. The dump cannot
+build a 64 KiB temporary on the stack, and it cannot allocate; the byte helper is
+the single place in the kernel that writes a port, which is what makes the trace
+serialised by construction rather than by a lock.
+
+Contract notes:
+
+- The port is opened if it is not already, because a panic before the boot
+  sequence reached `serial_init` still has its ring.
+- Nothing is appended after the ring, not even a newline. A dump reports what the
+  writers wrote; inventing a byte would break the byte-for-byte comparison that
+  is the whole test.
+
+Testing: two dumps in one boot. A twelve byte trace dumps as those twelve bytes,
+which proves the short case reads from position zero and in order. Then 70000
+bytes go through the buffer, so the first 4464 are gone, and the dump must be the
+last 65536 bytes exactly. The content is a Knuth generator modulo 65537: the
+modulus is prime and larger than the ring, so no shift of the window can
+reproduce another shift, and a dump starting at the wrong byte cannot pass.
+
+Result: four `[ PASS ]` for F-018, sixty-four for the suite. Global green,
+F-001 to F-018.
 ## Notes on F-017
 
 `void serial_write_hex(uint64_t)` and `void serial_write_dec(uint64_t)`. Digits
