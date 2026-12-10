@@ -52,6 +52,8 @@ ASFLAGS  += $(if $(DUMP_DEMO),-DDUMP_DEMO)
 ASFLAGS  += $(if $(LOCAL_DEMO),-DLOCAL_DEMO)
 # test only switch: reads the block address out of GS, twice, plus the raw field
 ASFLAGS  += $(if $(CURRENT_DEMO),-DCURRENT_DEMO)
+# test only switch: rebuilds the GDT in C, reloads every selector, reads it back
+ASFLAGS  += $(if $(GDT_DEMO),-DGDT_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

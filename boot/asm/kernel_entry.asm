@@ -67,6 +67,10 @@ extern demo_local_run
 extern demo_current_run
 %endif
 
+%ifdef GDT_DEMO
+extern demo_gdt_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -181,6 +185,10 @@ kernel_entry:
 %ifdef CURRENT_DEMO
     ; test build only: cpu_current asked twice and %gs:CPU_SELF read by hand
     call demo_current_run
+%endif
+%ifdef GDT_DEMO
+    ; test build only: the table rebuilt in C and reloaded, then read back
+    call demo_gdt_run
 %endif
 
     mov rdi, rbx
