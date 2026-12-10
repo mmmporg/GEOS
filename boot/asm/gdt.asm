@@ -28,6 +28,7 @@ gdt64:
     ; boot by kernel_entry right before ltr. tss_init (F-022) owns the C version.
     dq 0x0000000000000000
     dq 0x0000000000000000
+global gdt64_end
 gdt64_end:
 
 section .rodata
@@ -75,12 +76,16 @@ load_gdt:
 
 .reloaded:
     ; the data segments are loaded one by one, a null or stale base would make
-    ; every later memory access wrong without any fault
+    ; every later memory access wrong without any fault.
+    ;
+    ; FS and GS are deliberately not touched. In 64-bit mode their bases come
+    ; from IA32_FS_BASE and IA32_GS_BASE, but loading the selector still rewrites
+    ; the hidden base from the descriptor, which is zero: one "mov gs, ax" here
+    ; and the per-CPU block of F-019 is gone, silently, for every later syscall.
+    ; The reference sheet asks for DS/ES/SS and that is what this reloads.
     mov ax, KERNEL_DS
     mov ds, ax
     mov es, ax
-    mov fs, ax
-    mov gs, ax
     mov ss, ax
     ret
 

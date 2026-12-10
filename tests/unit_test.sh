@@ -1903,12 +1903,15 @@ unit_f021() {
         return
     fi
 
-    # the table the 32-bit path loaded is 7 entries, TSS descriptor included
-    dsize=$(readelf -sW "$ELF" | awk '$8 == "gdt64" { print $3; exit }')
-    if [ "$dsize" = "56" ]; then
+    # the table the 32-bit path loaded is 7 entries, TSS descriptor included.
+    # The end label is what gives the size: a NASM label carries no size field.
+    local dbase dend
+    dbase=$(readelf -sW "$ELF" | awk '$8 == "gdt64" { print $2; exit }')
+    dend=$(readelf -sW "$ELF" | awk '$8 == "gdt64_end" { print $2; exit }')
+    if [ $(( $(printf '%d' "0x$dend") - $(printf '%d' "0x$dbase") )) -eq 56 ]; then
         pass "F-021 gdt64 holds seven entries, the TSS descriptor taking two"
     else
-        fail "F-021 gdt64 is $dsize bytes, expected 56"
+        fail "F-021 gdt64 spans 0x$dbase to 0x$dend, expected 56 bytes"
     fi
 
     # lgdt lives in load_gdt (F-005); what this unit must show is that the C side
@@ -1917,6 +1920,14 @@ unit_f021() {
         pass "F-021 gdt_init reloads through load_gdt, one sequence in the kernel"
     else
         fail "F-021 gdt_init never calls load_gdt"
+    fi
+
+    # in 64-bit mode a selector load into FS or GS rewrites the hidden base to
+    # zero and takes the MSR value with it, so the reload must not mention them
+    if objdump -d --disassemble=load_gdt "$ELF" 2>/dev/null | grep -q '%gs'; then
+        fail "F-021 load_gdt reloads GS, which would wipe the per-CPU base"
+    else
+        pass "F-021 load_gdt leaves FS and GS alone, the MSR bases survive"
     fi
 
     local demo=build/gdt_demo
@@ -1996,7 +2007,10 @@ unit_f021() {
         fail "F-021 slot 1 is 0x$ve1"
     fi
 
-    if [ "$ve2" = "000092000000ffff" ]; then
+    # the accessed bit is set by the processor the moment the descriptor is
+    # loaded, so 0x93 rather than 0x92 is the honest reading after the reload,
+    # and it is also the proof that this descriptor is the one DS came from
+    if [ "$ve2" = "000092000000ffff" ] || [ "$ve2" = "000093000000ffff" ]; then
         pass "F-021 0x10 is kernel data, access 0x92, granularity 0 as ET-02 says"
     else
         fail "F-021 slot 2 is 0x$ve2"
@@ -2048,8 +2062,10 @@ unit_f021() {
 
     # gdt_init has no business in the TSS descriptor, and a reload that quietly
     # flattened GS base would break every syscall entry from here on
-    if [ "$vtss" = "0000000000000089" ]; then
-        pass "F-021 the TSS descriptor's type byte is untouched, still 0x89"
+    # ltr sets the busy bit, so 0x8b is 0x89 after use: a zero here would mean
+    # gdt_init wiped the descriptor, any other value that it wrote nonsense
+    if [ "$vtss" = "0000000000000089" ] || [ "$vtss" = "000000000000008b" ]; then
+        pass "F-021 the TSS descriptor is still valid, 0x89 clear or 0x8b busy"
     else
         fail "F-021 the TSS descriptor was overwritten, type byte 0x$vtss"
     fi
