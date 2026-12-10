@@ -2228,6 +2228,140 @@ unit_f022() {
         fail "F-022 GS reads 0x$vgs, the block is at 0x$want"
     fi
 }
+
+unit_f023() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$8 == "tss_set_rsp0" { print $2; exit }')" ]; then
+        fail "F-023 tss_set_rsp0 absent from the image"
+        return
+    fi
+
+    # the store, not the function: exactly one 8-byte write of the argument, and
+    # its address must be tss64 + 4. The offset is checked against the symbol
+    # rather than against a literal, because -mcmodel=kernel folds the array base
+    # into the displacement and the printed form depends on the code generator
+    local dis tbase stores disp d b
+    dis=$(objdump -d --disassemble=tss_set_rsp0 "$ELF" 2>/dev/null)
+    tbase=$(readelf -sW "$ELF" | awk '$8 == "tss64" { print $2; exit }')
+    stores=$(printf '%s\n' "$dis" | grep -cE 'mov +%rsi')
+    disp=$(printf '%s\n' "$dis" | sed -nE 's/.*mov +%rsi,0x([0-9a-f]+).*/\1/p' | head -1)
+    if [ "$stores" -eq 1 ] && [ -n "$disp" ]; then
+        d=$(printf '%d' 0x"$disp")
+        b=$(printf '%d' 0x"$tbase")
+        if [ $((d - b)) -eq 4 ]; then
+            pass "F-023 tss_set_rsp0 writes rsp0 as one 8-byte store, tss64 + 4"
+        else
+            fail "F-023 the store lands at tss64 + $((d - b)), expected 4"
+        fi
+    else
+        fail "F-023 tss_set_rsp0 does not store rsi exactly once: $stores store(s)"
+    fi
+
+    if printf '%s' "$dis" | grep -qE '\b(memcpy|memset|rep movs|call)'; then
+        fail "F-023 tss_set_rsp0 copies more than one field"
+    else
+        pass "F-023 tss_set_rsp0 copies nothing, calls nothing"
+    fi
+
+    local demo=build/rsp0_demo
+    rm -rf "$demo"
+    if ! make RSP0_DEMO=1 BUILD="$demo" iso > "$BUILD/f023_build.log" 2>&1; then
+        fail "F-023 demo image did not build, see $BUILD/f023_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_rsp0_magic demo_rsp0_cpu0 demo_rsp0_cpu1 demo_rsp0_block0 \
+             demo_rsp0_iopb0 demo_rsp0_ist0 demo_rsp0_after demo_rsp0_tail; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-023 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f023.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic v0 v1 vblk viopb vist0 vafter vtail
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    v0=$(printf '%s\n' "$v" | sed -n 2p)
+    v1=$(printf '%s\n' "$v" | sed -n 3p)
+    vblk=$(printf '%s\n' "$v" | sed -n 4p)
+    viopb=$(printf '%s\n' "$v" | sed -n 5p)
+    vist0=$(printf '%s\n' "$v" | sed -n 6p)
+    vafter=$(printf '%s\n' "$v" | sed -n 7p)
+    vtail=$(printf '%s\n' "$v" | sed -n 8p)
+
+    if [ "$vmagic" = "00000000600d23e1" ]; then
+        pass "F-023 the demo returned, magic 0x600d23e1"
+    else
+        fail "F-023 demo did not complete, magic 0x$vmagic"
+        return
+    fi
+
+    if [ "$v0" = "a11ce00000001230" ]; then
+        pass "F-023 CPU 0 holds the ring 0 stack it was given"
+    else
+        fail "F-023 CPU 0 rsp0 is 0x$v0, expected 0xa11ce00000001230"
+    fi
+
+    if [ "$v1" = "b0b0000000004560" ]; then
+        pass "F-023 CPU 1 holds its own value, not CPU 0's"
+    else
+        fail "F-023 CPU 1 rsp0 is 0x$v1, expected 0xb0b0000000004560"
+    fi
+
+    if [ "$vblk" = "a11ce00000001230" ]; then
+        pass "F-023 the per-CPU block reaches the same field"
+    else
+        fail "F-023 cpu_local.tss does not lead to rsp0, read 0x$vblk"
+    fi
+
+    if [ "$viopb" = "0000000000000068" ]; then
+        pass "F-023 iopb_offset still 104 after the store"
+    else
+        fail "F-023 iopb_offset became 0x$viopb"
+    fi
+
+    if [ "$vist0" = "0000000000000000" ]; then
+        pass "F-023 the IST slots stay zero"
+    else
+        fail "F-023 ist0 became 0x$vist0"
+    fi
+
+    if [ "$vafter" = "a11ce00000001230" ]; then
+        pass "F-023 an index past the table writes nothing"
+    else
+        fail "F-023 out of range write reached CPU 0: 0x$vafter"
+    fi
+
+    if [ "$vtail" = "0000000000000000" ]; then
+        pass "F-023 the last segment is untouched"
+    else
+        fail "F-023 segment 31 was written: 0x$vtail"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2251,7 +2385,8 @@ case "${1:-all}" in
     F-020|f020) unit_f020 ;;
     F-021|f021) unit_f021 ;;
     F-022|f022) unit_f022 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022 ;;
+    F-023|f023) unit_f023 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

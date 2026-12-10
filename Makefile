@@ -56,6 +56,8 @@ ASFLAGS  += $(if $(CURRENT_DEMO),-DCURRENT_DEMO)
 ASFLAGS  += $(if $(GDT_DEMO),-DGDT_DEMO)
 # test only switch: the TSS of CPU 0 built in C, its descriptor written, ltr run
 ASFLAGS  += $(if $(TSS_DEMO),-DTSS_DEMO)
+# test only switch: two segments given a ring 0 stack, read back
+ASFLAGS  += $(if $(RSP0_DEMO),-DRSP0_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

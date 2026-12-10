@@ -74,6 +74,9 @@ extern demo_gdt_run
 %ifdef TSS_DEMO
 extern demo_tss_run
 %endif
+%ifdef RSP0_DEMO
+extern demo_rsp0_run
+%endif
 
 section .text
 kernel_entry:
@@ -197,6 +200,10 @@ kernel_entry:
 %ifdef TSS_DEMO
     ; test build only: gdt_init then tss_init, and the TSS read back
     call demo_tss_run
+%endif
+%ifdef RSP0_DEMO
+    ; test build only: two segments given a ring 0 stack, read back
+    call demo_rsp0_run
 %endif
 
     mov rdi, rbx

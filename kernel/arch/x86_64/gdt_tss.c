@@ -140,3 +140,21 @@ void tss_init(cpu_id_t cpu_id)
      * TSS of the running CPU does not have to recompute an index */
     cpu_current()->tss = (uint64_t)(uintptr_t)tss;
 }
+
+void tss_set_rsp0(cpu_id_t cpu_id, uint64_t rsp0)
+{
+    /* the same contract as tss_init, and for the same reason: an index past the
+     * table is a mistake in the code that brought this CPU up, and a write into
+     * whatever follows the array would be worse than no write at all */
+    if ((uint32_t)cpu_id >= (uint32_t)MAX_CPUS) {
+        return;
+    }
+
+    /* One store, and that is the whole function. rsp0 sits at offset 4 of a
+     * packed hardware structure, so the store is unaligned; every TSS is 16-byte
+     * aligned and the field ends at offset 11, so the eight bytes never straddle
+     * a cache line and the write is a single store the processor cannot split.
+     * No assembly, no barrier, no lock: switch_to is the only caller and it is
+     * not preemptible, which is exactly what PC-13 asks for. */
+    tss64[cpu_id].rsp0 = rsp0;
+}

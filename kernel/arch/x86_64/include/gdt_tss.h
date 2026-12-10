@@ -90,6 +90,12 @@ extern tss64_t tss64[];
  * already run gdt_init and cpu_local_init on this CPU. */
 void tss_init(cpu_id_t cpu_id);
 
+/* Give this CPU a ring 0 stack for the next entry from Ring 3: the iretq that
+ * comes back from an interrupt or a syscall loads RSP from this field. Rewritten
+ * on every switch_to and nowhere else, so the value always describes the thread
+ * that is actually running. Out of range, nothing is written. */
+void tss_set_rsp0(cpu_id_t cpu_id, uint64_t rsp0);
+
 /* Rebuild the five static descriptors from the values of ET-02, load the table
  * and reload every segment register from it. The TSS descriptor occupying the
  * last two slots belongs to tss_init (F-022) and is left as found. */
