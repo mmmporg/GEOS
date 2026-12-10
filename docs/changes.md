@@ -832,3 +832,51 @@ through that pointer.
 
 Result: nine `[ PASS ]` for F-019, seventy-three for the suite. Global green,
 F-001 to F-019.
+
+## F-020 - cpu_current, one load out of GS
+
+Files: `kernel/arch/x86_64/include/cpu_local.h`,
+`kernel/arch/x86_64/cpu_local.c`, `boot/asm/demo_current.asm`,
+`boot/asm/kernel_entry.asm`, `Makefile`, `tests/unit_test.sh` (`unit_f020`).
+
+What it does: returns the address of the calling CPU's block, in one instruction.
+
+The block's own address is at offset 16, so GS plus 16 is the answer. No pointer
+chase, no stored global, no branch. This is on the path of every syscall entry
+and of every per CPU counter; anything more than a load would be visible.
+
+Why GS and not the symbol: `g_cpu_locals` is the base of the array, which is the
+answer for CPU 0 and for nobody else. GS_BASE is per CPU, and `swapgs` is what
+keeps it correct across the Ring 3 boundary. Reading the symbol here would work
+perfectly until the day a second CPU exists, which is the worst kind of bug to
+carry.
+
+Why it cannot be null: `cpu_local_init` writes `self_ptr` and both MSRs in the
+same function, so there is no interleaving in which GS points at a block whose
+`self_ptr` is still zero. After F-019 the answer is the same value the init
+stored, by construction.
+
+The header states the contract rather than the implementation: never null once
+F-019 has run on this CPU. Nothing here checks for null, because a null here
+would mean init never ran, and a branch for a condition that cannot happen is
+cost on the hottest path in the kernel.
+
+Contract notes:
+
+- No `volatile`, no barrier: the value changes only when this CPU moves GS, which
+  it never does after init.
+- The result is a `cpu_local_t *` in the kernel's own address space, valid until
+  the block is freed, which it never is.
+
+Testing, and the trap the test fell into. The demo calls the function twice and
+reads `%gs:CPU_SELF` by hand; all three must be the address the demo also gets
+from the symbol. First run: three failures, because the demo computed that
+address with `lea %rip`, which lands in the kernel window
+(`0xffffffff80115000`), while every absolute reference in C lands in the identity
+map (`0x115000`). Same 64 bytes, two aliases, and the C side is the one the
+function returns. The demo now takes the symbol's absolute value for the
+comparison and, as a separate check, reads `self_ptr` through the RIP-relative
+alias: if the two aliases ever disagree the mapping is broken, not the function.
+
+Result: seven `[ PASS ]` for F-020, eighty for the suite. Global green,
+F-001 to F-020.

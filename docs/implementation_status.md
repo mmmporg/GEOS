@@ -30,6 +30,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-017 | `serial_write_hex` / `serial_write_dec` | `drivers/io/serial.c` | `tests/unit_test.sh F-017` | green |
 | F-018 | `serial_panic_dump` | `drivers/io/serial.c` | `tests/unit_test.sh F-018` | green |
 | F-019 | `cpu_local_init` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-019` | green |
+| F-020 | `cpu_current` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-020` | green |
 
 ## Working environment
 
@@ -70,7 +71,22 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-020 and beyond, nothing written.
+Not yet verified: F-021 and beyond, nothing written.
+## Notes on F-020
+
+`cpu_current` is one load: `mov %gs:0x10, %rax`. The block address is at offset
+16, so GS plus that offset is the answer, and no stored pointer is chased.
+
+It reads GS rather than the `g_cpu_locals` symbol because the symbol is the base
+of the array, correct for CPU 0 only.
+
+Testing found a real property of the image: `lea %rip` and absolute symbol
+references reach the same block through two different aliases, the kernel window
+and the identity map. The demo now compares against the alias C uses and checks
+that the other one reads the same `self_ptr`.
+
+Result: seven `[ PASS ]` for F-020, eighty for the suite. Global green,
+F-001 to F-020.
 ## Notes on F-019
 
 `abi/types.h` is new: `phys_addr_t`, `virt_addr_t`, `asid_t`, `cpu_id_t`,
