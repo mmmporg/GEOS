@@ -46,6 +46,8 @@ ASFLAGS  += $(if $(SERIAL_DEMO),-DSERIAL_DEMO)
 ASFLAGS  += $(if $(WRITE_DEMO),-DWRITE_DEMO)
 # test only switch: prints a fixed set of numbers through the two formatters
 ASFLAGS  += $(if $(FMT_DEMO),-DFMT_DEMO)
+# test only switch: fills the trace ring, overflows it and dumps it twice
+ASFLAGS  += $(if $(DUMP_DEMO),-DDUMP_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

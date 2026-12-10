@@ -72,5 +72,9 @@ void serial_write(const char *s);
  * neither keeps state between calls. */
 void serial_write_hex(uint64_t v);
 void serial_write_dec(uint64_t v);
+/* Write the whole trace ring, oldest byte first, straight to the port with no
+ * formatting of any kind. Called once, from panic (F-038), never from anywhere
+ * that expects to continue: it is the last readable thing the kernel produces. */
+void serial_panic_dump(void);
 
 #endif /* GEOS_DRIVERS_IO_SERIAL_H */

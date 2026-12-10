@@ -55,6 +55,10 @@ extern demo_write_run
 extern demo_fmt_run
 %endif
 
+%ifdef DUMP_DEMO
+extern demo_dump_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -156,6 +160,10 @@ kernel_entry:
     ; test build only: every number the formatters claim to handle, printed
     ; before the boot path so the capture can be compared with the source
     call demo_fmt_run
+%endif
+%ifdef DUMP_DEMO
+    ; test build only: the trace ring filled, overflowed, then dumped twice
+    call demo_dump_run
 %endif
 
     mov rdi, rbx

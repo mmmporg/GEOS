@@ -1,4 +1,5 @@
-/* F-015 serial_init, F-016 serial_write, F-017 serial_write_hex/dec.
+/* F-015 serial_init, F-016 serial_write, F-017 serial_write_hex/dec, F-018
+ * serial_panic_dump.
  * A 16550 comes out of reset in an unknown frame format, with a divisor nobody
  * chose and possibly a pending interrupt. The order below is the one the part
  * requires: interrupts off, DLAB on, divisor, DLAB off with the frame format,
@@ -7,6 +8,7 @@
  * later write to the data register lands in the divisor latch instead. */
 
 #include "io.h"
+#include "kernel/log.h"
 #include "serial.h"
 
 serial_port_t g_serial;
@@ -52,6 +54,8 @@ void serial_init(uint16_t base)
  * An unprogrammed port is opened rather than written to: a panic that happens
  * before the boot sequence reaches serial_init still has to be readable, and
  * polling register 0 of a port nobody configured would spin forever. */
+static void serial_put_byte(char c);
+
 void serial_write(const char *s)
 {
     if (s == 0) {
@@ -62,13 +66,22 @@ void serial_write(const char *s)
         serial_init(SERIAL_COM1);
     }
 
-    uint16_t base = g_serial.base;
     for (; *s != '\0'; ++s) {
-        while ((inb((uint16_t)(base + SERIAL_REG_LSR)) & SERIAL_LSR_THR_EMPTY) == 0) {
-            /* spin: the alternative is losing the byte */
-        }
-        outb((uint16_t)(base + SERIAL_REG_DATA), (uint8_t)*s);
+        serial_put_byte(*s);
     }
+}
+
+/* one byte, waiting for the transmitter. The only place in the kernel that
+ * writes to a port, which is what keeps the trace single threaded by
+ * construction rather than by a lock. */
+static void serial_put_byte(char c)
+{
+    uint16_t base = g_serial.base;
+
+    while ((inb((uint16_t)(base + SERIAL_REG_LSR)) & SERIAL_LSR_THR_EMPTY) == 0) {
+        /* spin: the alternative is losing the byte */
+    }
+    outb((uint16_t)(base + SERIAL_REG_DATA), (uint8_t)c);
 }
 
 /* F-017 serial_write_hex, serial_write_dec.
@@ -115,4 +128,31 @@ void serial_write_dec(uint64_t v)
     } while (v != 0);
 
     serial_write(&buf[i]);
+}
+
+/* F-018 serial_panic_dump.
+ * Called from panic, once, on a kernel that is already lost. It writes the whole
+ * ring — the last 64 KiB of trace, whatever it holds — youngest bytes last, so
+ * the reader sees the death in order.
+ *
+ * No lock and no formatting: the ring is bytes, the port takes bytes, and the
+ * gap between them is empty on purpose. A dump that had to allocate, or format,
+ * or take a lock would be the one thing that must not fail at that moment.
+ *
+ * head is read once. On one CPU nothing can change it during the dump; on many,
+ * a CPU still running may append behind our back and the snapshot is what we
+ * promise rather than a torn mix of two windows. */
+void serial_panic_dump(void)
+{
+    uint32_t head = g_log_head;
+    uint32_t count = head < LOG_RING_SIZE ? head : LOG_RING_SIZE;
+    uint32_t start = head - count;
+
+    if (g_serial.initialized == 0) {
+        serial_init(SERIAL_COM1);
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        serial_put_byte(g_log_ring[(start + i) & (LOG_RING_SIZE - 1)]);
+    }
 }

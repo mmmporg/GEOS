@@ -13,11 +13,18 @@
  * are readable by the unit test, and the index moves forward unit by unit. */
 
 #include "kernel/kernel_main.h"
+#include "kernel/log.h"
 #include "serial.h"
 
 /* physical address handed over by GRUB, still reachable through the identity
  * map, read by the stages that follow the handover */
 mb2_info_t *kernel_boot_info;
+
+/* The trace ring lives here because this file is what the boot sequence writes
+ * about, and because the ring must exist before the first stage that could fail
+ * can say anything. F-018 reads it, F-039 is its only writer. */
+char g_log_ring[LOG_RING_SIZE];
+volatile uint32_t g_log_head;
 
 uint32_t kernel_boot_stopped_at = KERNEL_BOOT_STEP_COUNT;
 const char *kernel_boot_stopped_name;
