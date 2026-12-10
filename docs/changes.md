@@ -691,3 +691,40 @@ has to be declared `extern` in `kernel_entry.asm` or NASM refuses the call, and
 each assembly file needs its `.note.GNU-stack` section or the linker marks the
 stack executable. The first is a hard error, the second only a warning — which is
 why it is the one that survives into a commit if nobody reads the build log.
+
+## F-017 - serial_write_hex and serial_write_dec
+
+Files: `kernel/drivers/io/serial.c`, `kernel/drivers/io/include/serial.h`,
+`boot/asm/demo_fmt.asm`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh` (`unit_f017`).
+
+What it does: formats a `uint64_t` into a stack buffer from the end backwards,
+then hands the whole string to `serial_write`. Hex is `0x` and the significant
+digits, zero as `0x0`; dec is the digits, zero as `0`. No padding.
+
+One exit through `serial_write` is deliberate: one place in the kernel talks to
+the port, and a number cannot be caught half printed when a handler formats
+another one.
+
+Contract notes:
+
+- No library: division by ten on a 64-bit value becomes a multiply by a constant.
+- The buffers are 19 and 21 bytes, the exact worst case including the
+  terminator. Anything smaller is a stack smash on `0xffffffffffffffff`.
+
+Testing: seventeen values, each at a boundary a formatter loses, captured from
+the port as a file and compared byte for byte with the expected text.
+
+Result: four `[ PASS ]` for F-017, sixty for the suite. Global green, F-001 to
+F-017.
+
+Two harness faults cost a round each, and neither was in the unit. The demo
+printed the numbers back to back because the macros had no separator, and the
+expected text was built with a command substitution, which eats the trailing
+newline and made a correct capture fail on its final byte. `cat -A` on both sides
+answered it immediately; that is the habit worth keeping, not the two fixes.
+
+The machine that holds this tree went offline in the middle of the unit and took
+the credentials with it, so the VM could verify but not push. Worth remembering:
+verification and delivery are two capabilities and they live on two different
+machines.

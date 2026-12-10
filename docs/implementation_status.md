@@ -27,7 +27,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-014 | `kernel_main` | `kernel/kernel_main.c` | `tests/unit_test.sh F-014` | green |
 | F-015 | `serial_init` | `drivers/io/serial.c` | `tests/unit_test.sh F-015` | green |
 | F-016 | `serial_write` | `drivers/io/serial.c` | `tests/unit_test.sh F-016` | green |
-| F-017 | `serial_write_hex` / `serial_write_dec` | `drivers/io/serial.c` | `tests/unit_test.sh F-017` | pending |
+| F-017 | `serial_write_hex` / `serial_write_dec` | `drivers/io/serial.c` | `tests/unit_test.sh F-017` | green |
+| F-018 | `serial_panic_dump` | `drivers/io/serial.c` | `tests/unit_test.sh F-018` | pending |
 
 ## Working environment
 
@@ -68,7 +69,48 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-017 and beyond, nothing written.
+Not yet verified: F-018 and beyond, nothing written.
+## Notes on F-017
+
+`void serial_write_hex(uint64_t)` and `void serial_write_dec(uint64_t)`. Digits
+go into a buffer on the stack from the end backwards, then one `serial_write`
+for the whole number.
+
+One exit through `serial_write` is the point of the shape. It means exactly one
+place in the kernel knows how to talk to the port, and it means a number can
+never be printed half way when an interrupt handler formats another one: the
+handler runs between two calls or not at all, and in neither case does the trace
+line interleave with itself.
+
+No padding. Hex is `0x` and the significant digits, so zero prints `0x0`; dec
+prints the digits, so zero prints `0`. A dump is read next to a register in the
+monitor and leading zeros cost attention without adding information. A caller
+that wants columns writes the columns; `serial_write_hex_pad` is not invented
+here for a use that does not exist yet.
+
+Contract notes:
+
+- Division by ten on a `uint64_t` becomes a multiply by a constant, so neither
+  function pulls in a helper from a library the kernel does not have.
+- The buffers are 19 and 21 bytes; both are the exact worst case, `0x` plus
+  sixteen digits, and twenty digits, each plus the terminator. A smaller buffer
+  would be a stack smash on `0xffffffffffffffff`.
+- The cast to `unsigned` before indexing `digits` is what keeps gcc from
+  complaining about a `uint64_t` subscript and is also correct on the top digit.
+
+Testing: the capture. Ten decimal values and seven hexadecimal ones, each chosen
+at a boundary a formatter loses — 9 to 10, 99 to 100, `0xffffffff` to
+`0x100000000`, the 64-bit sign bit, the top of the unsigned range — and the
+whole stream compared byte for byte with a `printf` of the expected text. Zero
+has to be one digit rather than nothing, and nothing may be padded.
+
+Two mistakes, both mine, both in the harness. The demo's macros emitted no
+separator, so the capture read `dec:071099100...` and the comparison failed for a
+reason that had nothing to do with the formatters. And the expected text was
+collected with a command substitution, which strips trailing newlines, so a
+capture that was *correct* failed on its last byte. Both are the same lesson:
+when a byte comparison fails, look at the bytes before blaming the code
+(`cat -A` settled it in one look).
 ## Notes on F-016
 
 `void serial_write(const char *s)` — one byte at a time, waiting on `LSR.5`
