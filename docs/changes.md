@@ -767,3 +767,68 @@ no shift of the window can imitate another shift.
 
 Result: four `[ PASS ]` for F-018, sixty-four for the suite. Global green,
 F-001 to F-018.
+
+## F-019 - cpu_local_init, the block GS points at
+
+Files: `abi/types.h`, `kernel/arch/x86_64/include/cpu_local.h`,
+`kernel/arch/x86_64/cpu_local.c`, `kernel/arch/x86_64/include/cpu.h`,
+`boot/asm/cpu.asm`, `boot/asm/cpu_offsets.inc`, `boot/asm/demo_local.asm`,
+`boot/asm/kernel_entry.asm`, `kernel/include/kernel/kernel_main.h`,
+`kernel/kernel_main.c`, `Makefile`, `tests/unit_test.sh` (`unit_f019`).
+
+What it does: gives one CPU its 64-byte block, zeroed and then filled, and points
+both halves of the GS pair at it.
+
+`abi/types.h` arrives here because this is the first function whose signature
+names an address space instead of an integer: `phys_addr_t`, `virt_addr_t`,
+`asid_t`, `cpu_id_t`, `pid_t`, `tid_t`, all fixed width, no bare `unsigned long`
+in a boundary type.
+
+The block is `64` bytes and `aligned(64)`, one cache line, so a CPU writing its
+own fields never shares a line with another CPU. `sizeof` and eight `offsetof`
+assertions pin the layout against `cpu_offsets.inc`, the same file the assembly
+reads: a field cannot move without one of the two sides failing to build.
+
+Order inside the function: bounds check, manual 64-byte clear, then `self_ptr`,
+`cpu_index`, `lapic_id`, `preempt_count = 0`, then the two MSR writes.
+
+The clear is a hand-written loop rather than a `memset` from a library that does
+not exist yet, and it is a loop over eight quadwords, not over bytes, because it
+is the first thing that touches a cache line we are about to own.
+
+`lapic_id` comes from CPUID leaf 1, `EBX[31:24]`, because the LAPIC page is not
+mapped until F-030. F-030 reads the same id from APIC_BASE and the two must
+agree; if they ever disagree, the CPUID answer is the one that was guessed and
+the register is the one that is true.
+
+`msr_read` and `msr_write` join `boot/asm/cpu.asm` here: nothing before F-019
+needed a model specific register, and the caller count is still one.
+
+Contract notes:
+
+- Out of range `cpu_id` returns silently. There is no error path because there
+  is no caller that could act on one at this point in the boot.
+- `preempt_count` starts at zero, not one: the kernel runs preemptible until
+  something says otherwise.
+- Both `GS_BASE` and `KERNEL_GS_BASE` get the same value. That is the truth while
+  no Ring 3 thread exists; `swapgs` on the way in and out of a syscall then swaps
+  two identical values, which is exactly the no-op it should be at boot.
+- `cpu_local_init(0)` is called from `kernel_main` after `serial_init` and before
+  the eight steps. The identity of the CPU is not one of the stages, it is what
+  the stages run on.
+
+Specification question: §2 of the reference document gives `MAX_CPUS = 32` and
+says it sizes `cpu_local`, TSS and runqueues; the F-019 line says "fills
+`cpu_local[0..63]`". 32 and 64 cannot both be right. 32 is taken, since it is the
+constant the rest of the document sizes structures with, and `g_cpu_locals` is
+2048 bytes as the test asserts. If 64 CPUs are wanted later, it is one constant.
+
+Testing: the demo reads both MSRs back with `rdmsr`, reads four fields out of the
+block, and the test compares them with the address the linker gave
+`g_cpu_locals`, with the block's own `self_ptr`, and with zero where zero is
+expected. Comparing a pointer with a symbol is the part that matters: a block
+with the right contents behind the wrong pointer would pass any check made
+through that pointer.
+
+Result: nine `[ PASS ]` for F-019, seventy-three for the suite. Global green,
+F-001 to F-019.
