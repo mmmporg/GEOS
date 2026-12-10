@@ -1780,6 +1780,108 @@ unit_f019() {
         fail "F-019 lapic_id is 0x$vlapic, expected 0"
     fi
 }
+unit_f020() {
+    require_tools
+
+    # the function must reach the block through GS, not through the symbol: the
+    # symbol is a boot time address, GS is what a syscall can still read after a
+    # page table change
+    local c
+    c=$(readelf -sW "$ELF" | awk '$8 == "cpu_current" { print $2; exit }')
+    if [ -z "$c" ]; then
+        fail "F-020 cpu_current absent from the image"
+        return
+    fi
+
+    if objdump -d --start-address=$((0x$c)) --stop-address=$((0x$c + 0x30)) "$ELF" 2>/dev/null \
+        | grep -q '%gs:0x10'; then
+        pass "F-020 cpu_current reads the block address out of GS at 0x10"
+    else
+        fail "F-020 cpu_current does not read %gs:0x10"
+    fi
+
+    local demo=build/current_demo
+    rm -rf "$demo"
+    if ! make CURRENT_DEMO=1 BUILD="$demo" iso > "$BUILD/f020_build.log" 2>&1; then
+        fail "F-020 demo image did not build, see $BUILD/f020_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_current_magic demo_current_ptr demo_current_again demo_current_gs demo_current_expected; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-020 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f020.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 1
+        done
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vptr vagain vgs vexp
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vptr=$(printf '%s\n' "$v" | sed -n 2p)
+    vagain=$(printf '%s\n' "$v" | sed -n 3p)
+    vgs=$(printf '%s\n' "$v" | sed -n 4p)
+    vexp=$(printf '%s\n' "$v" | sed -n 5p)
+
+    if [ "$vmagic" = "00000000600d20c1" ]; then
+        pass "F-020 the demo returned, magic 0x600d20c1"
+    else
+        fail "F-020 demo did not complete, magic 0x$vmagic"
+    fi
+
+    # the symbol the linker gave the block, as the demo computed it
+    local want
+    want=$(printf '%s' "$vexp" | sed 's/^0*//'); [ -n "$want" ] || want=0
+    if [ "$want" != "0" ]; then
+        pass "F-020 the demo has the block address the linker chose"
+    else
+        fail "F-020 the demo computed a null block address"
+    fi
+
+    local got
+    got=$(printf '%s' "$vptr" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-020 cpu_current returns the block of CPU 0, never null"
+    else
+        fail "F-020 cpu_current returned 0x$vptr, the block is at 0x$vexp"
+    fi
+
+    got=$(printf '%s' "$vagain" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-020 two calls in a row answer the same, nothing was consumed"
+    else
+        fail "F-020 the second call returned 0x$vagain"
+    fi
+
+    # read straight out of GS in assembly, without the function's help
+    got=$(printf '%s' "$vgs" | sed 's/^0*//'); [ -n "$got" ] || got=0
+    if [ "$got" = "$want" ]; then
+        pass "F-020 GS and cpu_current agree, the function adds nothing to GS"
+    else
+        fail "F-020 %gs:0x10 holds 0x$vgs but cpu_current returned 0x$vptr"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1800,7 +1902,8 @@ case "${1:-all}" in
     F-017|f017) unit_f017 ;;
     F-018|f018) unit_f018 ;;
     F-019|f019) unit_f019 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019 ;;
+    F-020|f020) unit_f020 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
