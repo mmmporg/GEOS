@@ -880,3 +880,57 @@ alias: if the two aliases ever disagree the mapping is broken, not the function.
 
 Result: seven `[ PASS ]` for F-020, eighty for the suite. Global green,
 F-001 to F-020.
+
+## F-021 - gdt_init, the table rebuilt in C
+
+Files: `kernel/arch/x86_64/include/gdt_tss.h`,
+`kernel/arch/x86_64/gdt_tss.c`, `boot/asm/gdt.asm`, `boot/asm/demo_gdt.asm`,
+`boot/asm/kernel_entry.asm`, `Makefile`, `tests/unit_test.sh` (`unit_f021`).
+
+What it does: writes the five static descriptors from ET-02 into the table, loads
+it with `lgdt` and reloads CS, DS, ES and SS from it.
+
+One table, rewritten in place. The assembly copy exists because the 32-bit stage
+cannot wait for C to exist; `gdt64` is the same storage, so `gdt_init` is the
+runtime authority over it and there is no second table to drift out of step.
+
+Descriptors are written as whole 8-byte constants rather than assembled field by
+field. A descriptor is a constant of the architecture: 0x00A09A000000FFFF says
+what it is at a glance, and a builder clearing five bit fields would hide exactly
+the bytes one wants to check against the sheet.
+
+The TSS descriptor in slots 5 and 6 is deliberately left alone. It is 16 bytes,
+it belongs to `tss_init` (F-022), and the boot path already wrote a valid one
+pointing at `tss64`; rewriting it here with a link time base would be undone one
+step later.
+
+Two byte-level corrections against the boot table, both from ET-02: the data
+descriptors take granularity 0, where the assembly had G=1. In 64-bit mode the
+limit and G of a data segment are not consulted, so nothing changes at run time,
+but the sheet is now the only thing the bytes answer to.
+
+The descriptor's base is the identity alias of `gdt64`, the same alias the stores
+above went through, so the pointer the hardware holds describes the bytes it
+points at.
+
+The defect this unit found. `load_gdt` was reloading FS and GS as well as
+DS/ES/SS, which is more than F-005 asks for and looked harmless. It is not: in
+64-bit mode the FS and GS bases come from `IA32_FS_BASE` and `IA32_GS_BASE`, but
+loading the selector still writes the hidden base from the descriptor, and the
+descriptor's base is zero. The demo read `%gs:CPU_SELF` after the reload and got
+`0xf000ff54f000ff53`, the contents of low memory. Every syscall entry and every
+per-CPU counter would have been reading garbage, silently, from the moment this
+step joined the boot sequence. FS and GS are removed from the reload, and the
+test now disassembles `load_gdt` and fails if a `%gs` appears there again.
+
+Two expectations were wrong for the right reason. The processor sets the accessed
+bit in KERNEL_DS the moment the descriptor is used (0x92 becomes 0x93) and the
+busy bit in the TSS descriptor when `ltr` runs (0x89 becomes 0x8b). Both are
+evidence that the reload happened at all, so the test accepts either value.
+
+Testing: `sgdt` reports limit 0x37 and base `gdt64`; CS is 0x08 and DS/ES/SS are
+0x10 after the reload; the five qwords are compared byte for byte against ET-02;
+TR still names 0x28; the TSS descriptor is still valid; the GS base survives.
+
+Result: fifteen `[ PASS ]` for F-021, ninety-five for the suite. Global green,
+F-001 to F-021.

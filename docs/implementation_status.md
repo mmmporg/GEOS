@@ -31,6 +31,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-018 | `serial_panic_dump` | `drivers/io/serial.c` | `tests/unit_test.sh F-018` | green |
 | F-019 | `cpu_local_init` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-019` | green |
 | F-020 | `cpu_current` | `arch/x86_64/cpu_local.c` | `tests/unit_test.sh F-020` | green |
+| F-021 | `gdt_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-021` | green |
 
 ## Working environment
 
@@ -71,7 +72,25 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-021 and beyond, nothing written.
+Not yet verified: F-022 and beyond, nothing written.
+## Notes on F-021
+
+`gdt_init` rewrites the same `gdt64` the boot path built (seven entries, limit
+0x37) and reloads through `load_gdt`, so the kernel keeps one table and one
+reload sequence.
+
+Data descriptors now carry granularity 0 as ET-02 says, where the assembly had
+G=1. Ignored in 64-bit mode, but the sheet wins.
+
+`load_gdt` no longer reloads FS and GS. Loading those selectors in 64-bit mode
+zeroes the hidden base, which silently destroyed the per-CPU block of F-019 --
+found by the demo, not by reading. The test greps the disassembly of `load_gdt`
+for `%gs` as a regression guard.
+
+The TSS descriptor is left to `tss_init` (F-022), as the sheet assigns it.
+
+Result: fifteen `[ PASS ]` for F-021, ninety-five for the suite. Global green,
+F-001 to F-021.
 ## Notes on F-020
 
 `cpu_current` is one load: `mov %gs:0x10, %rax`. The block address is at offset
