@@ -64,5 +64,13 @@ void serial_init(uint16_t base);
  * touches no memory the interrupted code could be halfway through.
  * The bytes are written as given: the caller emits the carriage return. */
 void serial_write(const char *s);
+/* Minimal formatting for the boot trace and the dumps: a number is written as
+ * digits and nothing else, with no padding, so a line says what it means.
+ * hex prints "0x" then the significant digits in lower case, zero as "0x0";
+ * dec prints the significant digits, zero as "0". Both build into a small
+ * buffer on the stack and go out through serial_write, so neither allocates and
+ * neither keeps state between calls. */
+void serial_write_hex(uint64_t v);
+void serial_write_dec(uint64_t v);
 
 #endif /* GEOS_DRIVERS_IO_SERIAL_H */

@@ -44,6 +44,8 @@ ASFLAGS  += $(if $(TLB_DEMO),-DTLB_DEMO)
 ASFLAGS  += $(if $(SERIAL_DEMO),-DSERIAL_DEMO)
 # test only switch: writes a known line through serial_write, then an empty string
 ASFLAGS  += $(if $(WRITE_DEMO),-DWRITE_DEMO)
+# test only switch: prints a fixed set of numbers through the two formatters
+ASFLAGS  += $(if $(FMT_DEMO),-DFMT_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

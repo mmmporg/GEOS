@@ -1,4 +1,4 @@
-/* F-015 serial_init, F-016 serial_write.
+/* F-015 serial_init, F-016 serial_write, F-017 serial_write_hex/dec.
  * A 16550 comes out of reset in an unknown frame format, with a divisor nobody
  * chose and possibly a pending interrupt. The order below is the one the part
  * requires: interrupts off, DLAB on, divisor, DLAB off with the frame format,
@@ -69,4 +69,50 @@ void serial_write(const char *s)
         }
         outb((uint16_t)(base + SERIAL_REG_DATA), (uint8_t)*s);
     }
+}
+
+/* F-017 serial_write_hex, serial_write_dec.
+ * The trace has to be readable at the moment it is read: an address, a status
+ * code, a size. Both functions format into a buffer on the stack and hand the
+ * whole string to serial_write, so there is one place that knows how to talk to
+ * the port and neither function can be caught halfway through a number by an
+ * interrupt that also formats one.
+ *
+ * No padding. A dump is read by a person looking at a register in the monitor,
+ * and leading zeros cost attention without adding information. The caller that
+ * wants columns writes the columns. */
+
+void serial_write_hex(uint64_t v)
+{
+    static const char digits[] = "0123456789abcdef";
+    /* "0x" and sixteen digits and the terminator: the widest this can be */
+    char buf[19];
+    int i = 18;
+
+    buf[i] = '\0';
+    buf[--i] = digits[(unsigned)(v & 0xF)];
+    v >>= 4;
+    while (v != 0) {
+        buf[--i] = digits[(unsigned)(v & 0xF)];
+        v >>= 4;
+    }
+    buf[--i] = 'x';
+    buf[--i] = '0';
+
+    serial_write(&buf[i]);
+}
+
+void serial_write_dec(uint64_t v)
+{
+    /* twenty digits and the terminator */
+    char buf[21];
+    int i = 20;
+
+    buf[i] = '\0';
+    do {
+        buf[--i] = (char)('0' + (int)(v % 10U));
+        v /= 10U;
+    } while (v != 0);
+
+    serial_write(&buf[i]);
 }
