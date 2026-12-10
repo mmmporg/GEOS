@@ -1496,6 +1496,70 @@ unit_f016() {
         fail "F-016 captured stream differs: $(od -An -c "$cap" 2>/dev/null | head -3 | tr '\n' ' ')"
     fi
 }
+# F-017 serial_write_hex / serial_write_dec
+# test_f017_capture: ten decimal values and seven hexadecimal ones, each at a
+#   boundary, must come out exactly as written here, nothing padded and nothing
+#   lost at either end of the 64-bit range
+unit_f017() {
+    require_tools
+
+    for fn in serial_write_hex serial_write_dec; do
+        if readelf -sW "$ELF" | awk -v n="$fn" '$8 == n { found = 1 } END { exit !found }'; then
+            pass "F-017 $fn present in the image"
+        else
+            fail "F-017 $fn absent from the image"
+        fi
+    done
+
+    local demo=build/fmt_demo
+    rm -rf "$demo"
+    if ! make FMT_DEMO=1 BUILD="$demo" iso > "$BUILD/f017_build.log" 2>&1; then
+        fail "F-017 demo image did not build, see $BUILD/f017_build.log"
+        return
+    fi
+
+    local magic
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "demo_fmt_magic" { print $2; exit }')
+    if [ -z "$magic" ]; then
+        fail "F-017 demo marker absent from the demo image"
+        return
+    fi
+
+    local cap="$BUILD/f017_serial.out"
+    local out="$BUILD/qemu_f017.log"
+    rm -f "$cap" "$out"
+
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 30 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial "file:$cap" -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local vmagic
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+
+    if [ "$vmagic" = "00000000600d17fa" ]; then
+        pass "F-017 both formatters returned, magic 0x600d17fa"
+    else
+        fail "F-017 demo did not complete, magic 0x$vmagic"
+    fi
+
+    # the roll-overs at 9->10, 99->100 and 0xffffffff->0x100000000, the 32-bit
+    # edge, the 64-bit top, and zero printed as one digit rather than as nothing
+    local want
+    want=$(printf 'dec: 0 7 10 99 100 255 1000 4294967295 4294967296 18446744073709551615\r\nhex: 0x0 0x1 0xf 0x10 0x1234abcd 0x7fffffffffffffff 0xffffffffffffffff\r\n')
+
+    if [ -f "$cap" ] && printf '%s' "$want" | cmp -s - "$cap"; then
+        pass "F-017 every value came out exact, zero as one digit, no padding"
+    else
+        fail "F-017 captured stream differs: $(od -An -c "$cap" 2>/dev/null | head -4 | tr '\n' ' ')"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1513,7 +1577,8 @@ case "${1:-all}" in
     F-014|f014) unit_f014 ;;
     F-015|f015) unit_f015 ;;
     F-016|f016) unit_f016 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016 ;;
+    F-017|f017) unit_f017 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
