@@ -1559,6 +1559,95 @@ unit_f017() {
         fail "F-017 captured stream differs: $(od -An -c "$cap" 2>/dev/null | head -4 | tr '\n' ' ')"
     fi
 }
+# F-018 serial_panic_dump
+# test_f018_ring: the ring is a 64 KiB byte buffer with a monotonic head
+# test_f018_dump: a short trace dumps as itself, an overflowed ring dumps as its
+#   last 64 KiB and nothing else, byte for byte
+unit_f018() {
+    require_tools
+
+    local sym size
+    sym=$(readelf -sW "$ELF" | awk '$8 == "serial_panic_dump" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-018 serial_panic_dump absent from the image"
+        return
+    fi
+
+    size=$(readelf -sW "$ELF" | awk '$8 == "g_log_ring" { print $3; exit }')
+    if [ "$size" = "65536" ]; then
+        pass "F-018 g_log_ring is 65536 bytes, the size the contract froze"
+    else
+        fail "F-018 g_log_ring is $size bytes, expected 65536"
+    fi
+
+    local demo=build/dump_demo
+    rm -rf "$demo"
+    if ! make DUMP_DEMO=1 BUILD="$demo" iso > "$BUILD/f018_build.log" 2>&1; then
+        fail "F-018 demo image did not build, see $BUILD/f018_build.log"
+        return
+    fi
+
+    local magic
+    magic=$(readelf -sW "$demo/geos.elf" | awk '$8 == "demo_dump_magic" { print $2; exit }')
+    if [ -z "$magic" ]; then
+        fail "F-018 demo marker absent from the demo image"
+        return
+    fi
+
+    local cap="$BUILD/f018_serial.out"
+    local out="$BUILD/qemu_f018.log"
+    rm -f "$cap" "$out"
+
+    {
+        sleep 9
+        printf 'xp /1xg 0x%x\n' $((0x$magic))
+        sleep 1
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial "file:$cap" -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local vmagic
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+
+    if [ "$vmagic" = "00000000600d18d0" ]; then
+        pass "F-018 both dumps returned, magic 0x600d18d0"
+    else
+        fail "F-018 demo did not complete, magic 0x$vmagic"
+    fi
+
+    # the pattern is a Knuth generator modulo 65537, a prime larger than the
+    # ring: no shift inside the window can reproduce another shift, so a dump
+    # starting at the wrong byte cannot pass by accident
+    local want="$BUILD/f018_want.bin"
+    {
+        printf 'F018-BEGIN\r\n'
+        awk 'BEGIN {
+            x = 1
+            for (k = 0; k < 4464; k++) x = (x * 75 + 74) % 65537
+            for (k = 0; k < 65536; k++) {
+                x = (x * 75 + 74) % 65537
+                printf "%c", 32 + (x % 95)
+            }
+        }'
+    } > "$want" 2>/dev/null
+
+    local got
+    got=$(wc -c < "$cap" 2>/dev/null)
+    if [ "$got" = "65548" ]; then
+        pass "F-018 the capture is 12 bytes then one full ring, nothing more"
+    else
+        fail "F-018 capture is $got bytes, expected 65548"
+    fi
+
+    if cmp -s "$want" "$cap"; then
+        pass "F-018 both dumps exact: the short trace, then the last 65536 bytes"
+    else
+        fail "F-018 capture differs at byte $(cmp "$want" "$cap" 2>/dev/null | awk '{ print $5 }' | tr -d ',')"
+    fi
+}
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -1577,7 +1666,8 @@ case "${1:-all}" in
     F-015|f015) unit_f015 ;;
     F-016|f016) unit_f016 ;;
     F-017|f017) unit_f017 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017 ;;
+    F-018|f018) unit_f018 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
