@@ -2541,6 +2541,197 @@ unit_f024() {
     fi
 }
 
+unit_f025() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$8 == "idt_init" { print $2; exit }')" ]; then
+        fail "F-025 idt_init absent from the image"
+        return
+    fi
+
+    local dis
+    dis=$(objdump -d --disassemble=idt_init "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<load_idt>'; then
+        pass "F-025 idt_init loads the register through load_idt"
+    else
+        fail "F-025 idt_init never calls load_idt"
+    fi
+
+    if objdump -d --disassemble=isr_stub_table "$ELF" >/dev/null 2>&1 || \
+       readelf -sW "$ELF" | grep -q ' isr_stub_table$'; then
+        pass "F-025 the stub table is in the image"
+    else
+        fail "F-025 isr_stub_table absent"
+    fi
+
+    local demo=build/idt_demo
+    rm -rf "$demo"
+    if ! make IDT_DEMO=1 BUILD="$demo" iso > "$BUILD/f025_build.log" 2>&1; then
+        fail "F-025 demo image did not build, see $BUILD/f025_build.log"
+        return
+    fi
+
+    local elf="$demo/geos.elf"
+    local addr_idt0 addr_isr0 addr_isr255
+    addr_idt0=$(readelf -sW "$elf" | awk '$8 == "idt64" { print $2; exit }')
+    addr_isr0=$(readelf -sW "$elf" | awk '$8 == "isr_stub_0" { print $2; exit }')
+    addr_isr255=$(readelf -sW "$elf" | awk '$8 == "isr_stub_255" { print $2; exit }')
+    if [ -z "$addr_isr0" ] || [ -z "$addr_isr255" ]; then
+        fail "F-025 per vector stubs absent from the image"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_idt_magic demo_idt_limit demo_idt_base demo_idt_g0_off \
+             demo_idt_g0_sel demo_idt_g0_type demo_idt_g0_ist demo_idt_g2_ist \
+             demo_idt_g8_ist demo_idt_g18_ist demo_idt_g255_off \
+             demo_idt_g255_type demo_idt_g255_ist g_isr_last_vector g_isr_count; do
+        local a
+        a=$(readelf -sW "$elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-025 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f025.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vlimit vbase vg0off vg0sel vg0type vg0ist vg2 vg8 vg18 vg255off vg255type vg255ist vvec vcount
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vlimit=$(printf '%s\n' "$v" | sed -n 2p)
+    vbase=$(printf '%s\n' "$v" | sed -n 3p)
+    vg0off=$(printf '%s\n' "$v" | sed -n 4p)
+    vg0sel=$(printf '%s\n' "$v" | sed -n 5p)
+    vg0type=$(printf '%s\n' "$v" | sed -n 6p)
+    vg0ist=$(printf '%s\n' "$v" | sed -n 7p)
+    vg2=$(printf '%s\n' "$v" | sed -n 8p)
+    vg8=$(printf '%s\n' "$v" | sed -n 9p)
+    vg18=$(printf '%s\n' "$v" | sed -n 10p)
+    vg255off=$(printf '%s\n' "$v" | sed -n 11p)
+    vg255type=$(printf '%s\n' "$v" | sed -n 12p)
+    vg255ist=$(printf '%s\n' "$v" | sed -n 13p)
+    vvec=$(printf '%s\n' "$v" | sed -n 14p)
+    vcount=$(printf '%s\n' "$v" | sed -n 15p)
+
+    local d
+    if [ "$vmagic" = "00000000600d25e1" ]; then
+        pass "F-025 the demo ran to the end of the table reads, magic 0x600d25e1"
+    else
+        fail "F-025 demo did not reach the end, magic 0x$vmagic"
+        return
+    fi
+
+    d=$(printf '%d' 0x"$vlimit")
+    if [ "$d" -eq 4095 ]; then
+        pass "F-025 sidt reports limit 4095, 256 gates of 16 bytes"
+    else
+        fail "F-025 sidt limit is $d, expected 4095"
+    fi
+
+    d=$(printf '%d' 0x"$vbase")
+    if [ "$d" -eq "$(printf '%d' 0x"$addr_idt0")" ]; then
+        pass "F-025 sidt names the same table the linker named"
+    else
+        fail "F-025 sidt base differs from idt64"
+    fi
+
+    d=$(printf '%d' 0x"$vg0sel")
+    if [ "$d" -eq 8 ]; then
+        pass "F-025 every gate takes selector 0x08, the kernel code segment"
+    else
+        fail "F-025 gate 0 selector is $d"
+    fi
+
+    d=$(printf '%d' 0x"$vg0type")
+    if [ "$d" -eq 142 ]; then
+        pass "F-025 the attribute byte is 0x8E, a present DPL 0 interrupt gate"
+    else
+        fail "F-025 gate 0 attribute is $d, expected 142"
+    fi
+
+    d=$(printf '%d' 0x"$vg0off")
+    if [ "$d" -eq "$(printf '%d' 0x"$addr_isr0")" ]; then
+        pass "F-025 gate 0 points at stub 0, not at the table entry"
+    else
+        fail "F-025 gate 0 target differs from isr_stub_0"
+    fi
+
+    d=$(printf '%d' 0x"$vg255off")
+    if [ "$d" -eq "$(printf '%d' 0x"$addr_isr255")" ]; then
+        pass "F-025 the last gate points at stub 255"
+    else
+        fail "F-025 gate 255 target differs from isr_stub_255"
+    fi
+
+    d=$(printf '%d' 0x"$vg0ist")
+    e=$(printf '%d' 0x"$vg255ist")
+    if [ "$d" -eq 0 ] && [ "$e" -eq 0 ]; then
+        pass "F-025 ordinary vectors use no IST slot"
+    else
+        fail "F-025 ordinary vectors carry an IST index"
+    fi
+
+    d=$(printf '%d' 0x"$vg8")
+    if [ "$d" -eq 1 ]; then
+        pass "F-025 double fault runs on IST1"
+    else
+        fail "F-025 vector 8 IST is $d, expected 1"
+    fi
+
+    d=$(printf '%d' 0x"$vg2")
+    if [ "$d" -eq 2 ]; then
+        pass "F-025 the NMI runs on IST2"
+    else
+        fail "F-025 vector 2 IST is $d, expected 2"
+    fi
+
+    d=$(printf '%d' 0x"$vg18")
+    if [ "$d" -eq 3 ]; then
+        pass "F-025 machine check runs on IST3"
+    else
+        fail "F-025 vector 18 IST is $d, expected 3"
+    fi
+
+    d=$(printf '%d' 0x"$vg255type")
+    if [ "$d" -eq 142 ]; then
+        pass "F-025 the last gate is built like the first"
+    else
+        fail "F-025 gate 255 attribute is $d"
+    fi
+
+    d=$(printf '%d' 0x"$vvec")
+    if [ "$d" -eq 48 ]; then
+        pass "F-025 the interrupt on vector 0x30 arrived with its own number"
+    else
+        fail "F-025 isr_common recorded vector $d, expected 48"
+    fi
+
+    d=$(printf '%d' 0x"$vcount")
+    if [ "$d" -eq 1 ]; then
+        pass "F-025 exactly one interrupt was taken"
+    else
+        fail "F-025 isr_common counted $d interrupt(s)"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2566,7 +2757,8 @@ case "${1:-all}" in
     F-022|f022) unit_f022 ;;
     F-023|f023) unit_f023 ;;
     F-024|f024) unit_f024 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024 ;;
+    F-025|f025) unit_f025 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

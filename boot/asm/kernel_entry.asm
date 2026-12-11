@@ -83,6 +83,9 @@ extern demo_ist_run
 %ifdef IST_BAD_DEMO
 extern demo_ist_bad_run
 %endif
+%ifdef IDT_DEMO
+extern demo_idt_run
+%endif
 
 section .text
 kernel_entry:
@@ -218,6 +221,10 @@ kernel_entry:
 %ifdef IST_BAD_DEMO
     ; test build only: an index of 0, which must never return
     call demo_ist_bad_run
+%endif
+%ifdef IDT_DEMO
+    ; test build only: the 256 gates, then one interrupt taken through them
+    call demo_idt_run
 %endif
 
     mov rdi, rbx

@@ -16,8 +16,10 @@ BUILD := build
 
 # header search paths, abi/ is the only directory shared by kernel and engine
 INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
-            -Ikernel/arch/x86_64/syscall/include -Ikernel/sched/include \
-            -Ikernel/drivers/io/include -Ilib/geosrt/include
+            -Ikernel/arch/x86_64/syscall/include \
+            -Ikernel/arch/x86_64/interrupts/include \
+            -Ikernel/sched/include -Ikernel/drivers/io/include \
+            -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
@@ -62,6 +64,8 @@ ASFLAGS  += $(if $(RSP0_DEMO),-DRSP0_DEMO)
 ASFLAGS  += $(if $(IST_DEMO),-DIST_DEMO)
 # test only switch: an out of range IST index, the assertion has to stop it
 ASFLAGS  += $(if $(IST_BAD_DEMO),-DIST_BAD_DEMO)
+# test only switch: 256 gates installed, read back, then vector 0x30 taken
+ASFLAGS  += $(if $(IDT_DEMO),-DIDT_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
