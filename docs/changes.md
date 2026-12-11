@@ -1064,3 +1064,49 @@ assertion rather than return from it.
 
 Result: thirteen `[ PASS ]` for F-024, one hundred and thirty for the suite.
 Global green, F-001 to F-024.
+
+
+## F-025 - `idt_init`
+
+`idt_init` builds all 256 gates once, then loads the register. Nothing is left
+empty and nothing is lazily filled: an interrupt on a vector nobody installed a
+handler for must still arrive in kernel code with a known frame rather than be a
+trip to the double fault handler.
+
+The gate is the 16-byte packed `idt_gate_t` of section 2.1, with five compile-time
+checks on its offsets and size, because a gate's middle field sits at byte 6 -- a
+GDT descriptor keeps its middle base at byte 2, and the two are easy to confuse.
+
+The per-vector entry point is a stub, not the C handler: `isr_stubs.asm` expands
+`ISR_STUB` 256 times, choosing the variant with or without the CPU's own error code
+for the ten vectors that push one (8, 10, 11, 12, 13, 14, 17, 21, 29, 30). A stub
+that pushed a dummy after a real code would shift the frame, so the distinction is
+made at assembly time. The table of 256 addresses is what `idt_init` reads; each
+gate gets the value of an entry, never the address of the entry, which is why the
+demo checks the gate against `isr_stub_0` and not against `isr_stub_table`.
+
+IST follows the plan: IST1 on vector 8, IST2 on 2, IST3 on 18, zero everywhere
+else. Selector is `0x08`, the kernel code segment, and the attribute byte is
+`0x8E`, a present DPL 0 interrupt gate -- DPL 0 means `int n` from Ring 3 cannot
+reach these gates, only the hardware and the kernel can.
+
+`isr_common` deliberately does almost nothing: it records the vector, counts the
+arrival, and parks the CPU. The full save, the frame layout and the EOI belong to
+F-028, and writing them now would fix an order before the structure that depends on
+it exists.
+
+Testing: the demo calls `idt_init`, reads five gates back out of memory (0, 2, 8,
+18, 255) and reassembles offset, selector, attribute and IST from the raw bytes,
+then `sidt` to compare limit and base with the symbol the linker named. The last
+gate is checked as carefully as the first, because an off-by-one in the loop leaves
+vector 255 empty. Then the demo executes `int 0x30` and stops inside `isr_common`,
+where the recorded vector must be 48 and the count must be 1.
+
+Two failures were real and are recorded here. The first was the demo's own
+reassembly, which used the GDT field order and produced `0x100008` -- selector and
+half an offset glued together; the gate was right, the reader was wrong. The second
+is the reason the test reads the gate back at all: an assertion that only checked
+the code would have missed it.
+
+Result: sixteen `[ PASS ]` for F-025, one hundred and forty-six for the suite.
+Global green, F-001 to F-025.

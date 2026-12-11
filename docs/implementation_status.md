@@ -35,6 +35,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-022 | `tss_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-022` | green |
 | F-023 | `tss_set_rsp0` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-023` | green |
 | F-024 | `tss_set_ist` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-024` | green |
+| F-025 | `idt_init` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-025` | green |
 
 ## Working environment
 
@@ -75,7 +76,33 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-025 and beyond, nothing written.
+Not yet verified: F-026 and beyond, nothing written.
+## Notes on F-025
+
+`idt_init` runs after the GDT and the TSS: the gates name selector `0x08` and the
+IST slots by index, both of which must already be what the CPU is using.
+`load_idt` is the F-007 assembly routine and was already in the tree, waiting for
+the table to be filled.
+
+The stubs are generated, not written out: `%rep 256` with a macro that picks the
+with-error-code variant for the ten vectors the CPU pushes a code for. Getting this
+wrong is silent -- a dummy pushed on top of a real code shifts every field the
+handler later reads -- so the split is made where the vector number is known, at
+assembly time.
+
+`isr_common` stops the machine on purpose. It records `g_isr_last_vector` and
+increments `g_isr_count` so a test can see which vector arrived and how many times,
+then `cli; hlt`. F-028 rewrites this entry with `SAVE_ALL` and the frame of section
+2.1, and will decide then whether the two counters stay.
+
+Testing: five gates are read back out of memory and reassembled field by field,
+`sidt` is compared with the symbols, and one interrupt is actually taken on vector
+`0x30`. The first run failed on the reassembly in the demo, not on the gate: it
+used the GDT ordering, where the middle base is at byte 2, while a gate puts its
+middle offset at byte 6.
+
+Result: sixteen `[ PASS ]` for F-025, one hundred and forty-six for the suite.
+Global green, F-001 to F-025.
 ## Notes on F-024
 
 `tss_set_ist` takes no `cpu_id`: it works on the segment that `tss_init` recorded
