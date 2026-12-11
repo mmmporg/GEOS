@@ -77,6 +77,12 @@ extern demo_tss_run
 %ifdef RSP0_DEMO
 extern demo_rsp0_run
 %endif
+%ifdef IST_DEMO
+extern demo_ist_run
+%endif
+%ifdef IST_BAD_DEMO
+extern demo_ist_bad_run
+%endif
 
 section .text
 kernel_entry:
@@ -204,6 +210,14 @@ kernel_entry:
 %ifdef RSP0_DEMO
     ; test build only: two segments given a ring 0 stack, read back
     call demo_rsp0_run
+%endif
+%ifdef IST_DEMO
+    ; test build only: three IST slots installed and read back
+    call demo_ist_run
+%endif
+%ifdef IST_BAD_DEMO
+    ; test build only: an index of 0, which must never return
+    call demo_ist_bad_run
 %endif
 
     mov rdi, rbx

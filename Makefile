@@ -58,6 +58,10 @@ ASFLAGS  += $(if $(GDT_DEMO),-DGDT_DEMO)
 ASFLAGS  += $(if $(TSS_DEMO),-DTSS_DEMO)
 # test only switch: two segments given a ring 0 stack, read back
 ASFLAGS  += $(if $(RSP0_DEMO),-DRSP0_DEMO)
+# test only switch: three IST slots installed on CPU 0, read back
+ASFLAGS  += $(if $(IST_DEMO),-DIST_DEMO)
+# test only switch: an out of range IST index, the assertion has to stop it
+ASFLAGS  += $(if $(IST_BAD_DEMO),-DIST_BAD_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

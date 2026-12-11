@@ -2362,6 +2362,185 @@ unit_f023() {
     fi
 }
 
+unit_f024() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$8 == "tss_set_ist" { print $2; exit }')" ]; then
+        fail "F-024 tss_set_ist absent from the image"
+        return
+    fi
+
+    # the refusal is part of the contract, so it is checked in the code and not
+    # only in a comment: a path that reaches geos_assert_fail when the index is
+    # out of range, and a reporting function that actually stops the machine
+    local dis gdis
+    dis=$(objdump -d --disassemble=tss_set_ist "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'geos_assert_fail'; then
+        pass "F-024 an index out of 1..7 reaches geos_assert_fail"
+    else
+        fail "F-024 tss_set_ist has no assertion path"
+    fi
+
+    gdis=$(objdump -d --disassemble=geos_assert_fail "$ELF" 2>/dev/null)
+    if printf '%s' "$gdis" | grep -qE '\bcli\b' && printf '%s' "$gdis" | grep -qE '\bhlt\b'; then
+        pass "F-024 the assertion stops the CPU instead of returning"
+    else
+        fail "F-024 geos_assert_fail does not stop the CPU"
+    fi
+
+    if printf '%s' "$gdis" | grep -q 'kernel_assert_line'; then
+        pass "F-024 the assertion publishes the line it fired on"
+    else
+        fail "F-024 geos_assert_fail does not record the line"
+    fi
+
+    local demo=build/ist_demo
+    rm -rf "$demo"
+    if ! make IST_DEMO=1 BUILD="$demo" iso > "$BUILD/f024_build.log" 2>&1; then
+        fail "F-024 demo image did not build, see $BUILD/f024_build.log"
+        return
+    fi
+
+    local addrs
+    addrs=""
+    for s in demo_ist_magic demo_ist_1 demo_ist_2 demo_ist_3 demo_ist_block1 \
+             demo_ist_4 demo_ist_rsp0 demo_ist_iopb; do
+        local a
+        a=$(readelf -sW "$demo/geos.elf" | awk -v n="$s" '$8 == n { print $2; exit }')
+        if [ -z "$a" ]; then
+            fail "F-024 demo marker $s absent"
+            return
+        fi
+        addrs="$addrs $a"
+    done
+
+    local out="$BUILD/qemu_f024.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic v1 v2 v3 vblk v4 vrsp0 viopb
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    v1=$(printf '%s\n' "$v" | sed -n 2p)
+    v2=$(printf '%s\n' "$v" | sed -n 3p)
+    v3=$(printf '%s\n' "$v" | sed -n 4p)
+    vblk=$(printf '%s\n' "$v" | sed -n 5p)
+    v4=$(printf '%s\n' "$v" | sed -n 6p)
+    vrsp0=$(printf '%s\n' "$v" | sed -n 7p)
+    viopb=$(printf '%s\n' "$v" | sed -n 8p)
+
+    if [ "$vmagic" = "00000000600d24e1" ]; then
+        pass "F-024 the demo returned, magic 0x600d24e1"
+    else
+        fail "F-024 demo did not complete, magic 0x$vmagic"
+        return
+    fi
+
+    if [ "$v1" = "0000000015df0000" ]; then
+        pass "F-024 IST1 holds the #DF stack top"
+    else
+        fail "F-024 IST1 is 0x$v1, expected 0x15df0000"
+    fi
+
+    if [ "$v2" = "0000000015e00000" ]; then
+        pass "F-024 IST2 holds the NMI stack top"
+    else
+        fail "F-024 IST2 is 0x$v2, expected 0x15e00000"
+    fi
+
+    if [ "$v3" = "0000000015e10000" ]; then
+        pass "F-024 IST3 holds the #MC stack top"
+    else
+        fail "F-024 IST3 is 0x$v3, expected 0x15e10000"
+    fi
+
+    if [ "$vblk" = "0000000015df0000" ]; then
+        pass "F-024 the per-CPU block reaches the IST array"
+    else
+        fail "F-024 cpu_local.tss does not lead to IST1, read 0x$vblk"
+    fi
+
+    if [ "$v4" = "0000000000000000" ]; then
+        pass "F-024 IST4 was never written"
+    else
+        fail "F-024 a write landed in IST4: 0x$v4"
+    fi
+
+    if [ "$vrsp0" = "0000000000000000" ]; then
+        pass "F-024 rsp0 is still zero, the array write stayed inside its bounds"
+    else
+        fail "F-024 the write reached rsp0: 0x$vrsp0"
+    fi
+
+    if [ "$viopb" = "0000000000000068" ]; then
+        pass "F-024 iopb_offset still 104"
+    else
+        fail "F-024 iopb_offset became 0x$viopb"
+    fi
+
+    # the refusal, measured rather than read: an image that calls slot 0 must
+    # never reach the witness it stores after the call
+    local bad=build/ist_bad_demo
+    rm -rf "$bad"
+    if ! make IST_BAD_DEMO=1 BUILD="$bad" iso > "$BUILD/f024_bad_build.log" 2>&1; then
+        fail "F-024 negative demo did not build, see $BUILD/f024_bad_build.log"
+        return
+    fi
+
+    local amagic aline
+    amagic=$(readelf -sW "$bad/geos.elf" | awk '$8 == "demo_ist_bad_magic" { print $2; exit }')
+    aline=$(readelf -sW "$bad/geos.elf" | awk '$8 == "kernel_assert_line" { print $2; exit }')
+    if [ -z "$amagic" ] || [ -z "$aline" ]; then
+        fail "F-024 negative demo markers absent"
+        return
+    fi
+
+    local bout="$BUILD/qemu_f024_bad.log"
+    rm -f "$bout"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$amagic))
+        sleep 0.7
+        printf 'xp /1xg 0x%x\n' $((0x$aline))
+        sleep 0.7
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$bout" 2>&1
+
+    tr -d '\r' < "$bout" > "$bout.clean"
+    local bv bmagic bline
+    bv=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$bout.clean")
+    bmagic=$(printf '%s\n' "$bv" | sed -n 1p)
+    bline=$(printf '%s\n' "$bv" | sed -n 2p)
+
+    if [ "$bmagic" = "0000000000000000" ]; then
+        pass "F-024 slot 0 never returns: the witness stays zero"
+    else
+        fail "F-024 slot 0 was accepted, witness 0x$bmagic"
+    fi
+
+    if [ -n "$bline" ] && [ "$bline" != "0000000000000000" ]; then
+        pass "F-024 the machine parked with the line of the failing assertion"
+    else
+        fail "F-024 no assertion line recorded, read '$bline'"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2386,7 +2565,8 @@ case "${1:-all}" in
     F-021|f021) unit_f021 ;;
     F-022|f022) unit_f022 ;;
     F-023|f023) unit_f023 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023 ;;
+    F-024|f024) unit_f024 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

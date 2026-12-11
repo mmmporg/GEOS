@@ -35,4 +35,10 @@ extern uint32_t kernel_boot_stopped_at;
 extern const char *kernel_boot_stopped_name;
 extern geos_status_t kernel_boot_stopped_status;
 
+/* Where an assertion fired, when one does. Written by geos_assert_fail before the
+ * CPU parks, so that a test can name the exact line of the exact file rather than
+ * guess from a screenshot of a frozen machine. Zero file means nothing fired. */
+extern const char *kernel_assert_file;
+extern uint32_t kernel_assert_line;
+
 #endif /* GEOS_KERNEL_KERNEL_MAIN_H */

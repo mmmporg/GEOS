@@ -96,6 +96,11 @@ void tss_init(cpu_id_t cpu_id);
  * that is actually running. Out of range, nothing is written. */
 void tss_set_rsp0(cpu_id_t cpu_id, uint64_t rsp0);
 
+/* Stack top for one of the seven IST slots of the running CPU. IST1 carries #DF,
+ * IST2 the NMI, IST3 #MC; the index is 1..7 and anything else is a programme
+ * error caught by GEOS_ASSERT. The CPU's tss_init has to have run. */
+void tss_set_ist(uint8_t idx, uint64_t top);
+
 /* Rebuild the five static descriptors from the values of ET-02, load the table
  * and reload every segment register from it. The TSS descriptor occupying the
  * last two slots belongs to tss_init (F-022) and is left as found. */

@@ -21,6 +21,7 @@
 #include "cpu_local.h"
 #include "gdt_tss.h"
 #include "kernel/kernel_main.h"
+#include "kernel/assert.h"
 
 /* limit 0xFFFF with G=0: the limit is not consulted in 64-bit mode, the value is
  * the one ET-02 fixes, and keeping it identical across the four static entries
@@ -157,4 +158,23 @@ void tss_set_rsp0(cpu_id_t cpu_id, uint64_t rsp0)
      * No assembly, no barrier, no lock: switch_to is the only caller and it is
      * not preemptible, which is exactly what PC-13 asks for. */
     tss64[cpu_id].rsp0 = rsp0;
+}
+
+void tss_set_ist(uint8_t idx, uint64_t top)
+{
+    /* IST0 does not exist: zero in a gate's IST field means "no stack switch", so
+     * slot 0 of the array is IST1. A number outside 1..7 would index past the
+     * seven entries and rewrite rsp0 or the reserved words, which is why the sheet
+     * makes it an assertion rather than a silent return: it is a constant written
+     * by the code that installs the gate, never a value from the outside. */
+    GEOS_ASSERT(idx >= 1U && idx <= 7U);
+
+    /* no cpu_id in the signature, unlike tss_init: this is called from the boot
+     * path of the CPU that is running, and the block already names its segment
+     * since tss_init. A null block means the order of the boot sequence was
+     * broken, which is what the second assertion says out loud. */
+    tss64_t *tss = (tss64_t *)(uintptr_t)cpu_current()->tss;
+    GEOS_ASSERT(tss != 0);
+
+    tss->ist[idx - 1U] = top;
 }

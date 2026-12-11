@@ -73,6 +73,22 @@ static void boot_stop(uint32_t step, geos_status_t status)
     }
 }
 
+/* See kernel/assert.h: the reporting half of GEOS_ASSERT. F-038 replaces the body
+ * with panic, which is the same park plus the serial dump and the log ring; the
+ * two published fields are what a unit test reads, and they stay. */
+const char *kernel_assert_file;
+uint32_t kernel_assert_line;
+
+void geos_assert_fail(const char *file, uint32_t line)
+{
+    kernel_assert_file = file;
+    kernel_assert_line = line;
+
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
 geos_status_t kernel_main(mb2_info_t *info)
 {
     /* the trace channel is opened before the sequence, not inside it: a failure
