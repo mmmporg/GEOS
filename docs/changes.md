@@ -1023,3 +1023,44 @@ of 64 at the table: neither CPU 0 nor the last segment moves.
 
 Result: ten `[ PASS ]` for F-023, one hundred and seventeen for the suite. Global
 green, F-001 to F-023.
+## F-024 - tss_set_ist, the seven emergency stacks
+
+Files: `kernel/include/kernel/assert.h`, `kernel/kernel_main.c`,
+`kernel/include/kernel/kernel_main.h`, `kernel/arch/x86_64/gdt_tss.c`,
+`kernel/arch/x86_64/include/gdt_tss.h`, `boot/asm/demo_ist.asm`,
+`boot/asm/demo_ist_bad.asm`, `boot/asm/kernel_entry.asm`, `Makefile`,
+`tests/unit_test.sh` (`unit_f024`).
+
+What it does: installs a stack top in one of the seven IST slots of the running
+CPU. IST1 carries #DF, IST2 the NMI, IST3 #MC, and the index is 1..7 because zero
+in a gate's IST field means "do not switch stacks" -- slot 0 of the array is IST1,
+and an index of 0 would silently write into `rsp0`.
+
+`GEOS_ASSERT` comes with this unit because the sheet's contract needs it here:
+report the file and the line, then stop. The macro is one conditional expression --
+nothing is called on the passing path -- and it compiles to `((void)0)` under
+`GEOS_RING3`, so an engine never pays for a check a driver's bug cannot trigger.
+The reporting half, `geos_assert_fail`, records the file and the line in two
+published globals and parks the CPU with `cli; hlt`; F-038 replaces that body with
+panic, keeping the two globals, because they are what a test can read after the
+machine has stopped.
+
+The second assertion, `tss != 0`, is not decoration: `tss_set_ist` takes no
+`cpu_id`, it works on the segment recorded in the per-CPU block by `tss_init`, and
+a null block means the boot order broke. Saying so out loud costs one compare in a
+function that runs three times per CPU, ever.
+
+Testing: the disassembly of `tss_set_ist` reaches `geos_assert_fail`, and the
+reporting function contains the stop and the store of the line. Then the demo
+installs 0x15DF0000, 0x15E00000 and 0x15E10000 in slots 1, 2 and 3, reads them
+back out of the segment and through `cpu_local.tss`, and checks that slot 4,
+`rsp0` and `iopb_offset` are untouched -- a write with an off-by-one index lands
+in one of those and is caught there.
+
+The refusal is measured, not read: a second image calls the function with index 0
+and tries to store a witness afterwards. The witness stays zero and
+`kernel_assert_line` is non-zero, so the machine really did park inside the
+assertion rather than return from it.
+
+Result: thirteen `[ PASS ]` for F-024, one hundred and thirty for the suite.
+Global green, F-001 to F-024.

@@ -34,6 +34,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-021 | `gdt_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-021` | green |
 | F-022 | `tss_init` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-022` | green |
 | F-023 | `tss_set_rsp0` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-023` | green |
+| F-024 | `tss_set_ist` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-024` | green |
 
 ## Working environment
 
@@ -74,7 +75,21 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-024 and beyond, nothing written.
+Not yet verified: F-025 and beyond, nothing written.
+## Notes on F-024
+
+`tss_set_ist` takes no `cpu_id`: it works on the segment that `tss_init` recorded
+in the per-CPU block, so it must not be called before that.
+
+Index 0 is not IST1. Zero in a gate's IST field means "no stack switch", the array
+starts at IST1, and slot 0 would be `rsp0`'s neighbour -- hence `GEOS_ASSERT`, per
+the sheet, rather than a silent return.
+
+`GEOS_ASSERT` and `geos_assert_fail` arrive with this unit: file and line in two
+globals, then `cli; hlt`. F-038 replaces the body with panic and keeps the globals.
+
+Result: thirteen `[ PASS ]` for F-024, one hundred and thirty for the suite.
+Global green, F-001 to F-024.
 ## Notes on F-023
 
 `tss_set_rsp0` is a single store, `tss64[cpu].rsp0 = value`, and that is all it
