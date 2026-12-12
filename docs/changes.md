@@ -1110,3 +1110,48 @@ the code would have missed it.
 
 Result: sixteen `[ PASS ]` for F-025, one hundred and forty-six for the suite.
 Global green, F-001 to F-025.
+
+
+## F-026 - `idt_set_gate`
+
+The gate writer was a private helper of `idt_init`; this unit publishes it and adds
+the rule that makes it safe to publish. `idt_init` now calls it 256 times, so there
+is one place in the kernel that knows how a gate is laid out, and a driver claiming
+a vector at run time goes through exactly the same code the boot path used.
+
+Three checks, each replacing a failure that would otherwise be silent:
+
+- `dpl == 0` (PC-06). A gate at DPL 3 is reachable from Ring 3 with an ordinary
+  `int n`, so a user program would choose its own entry point into kernel code.
+  Nothing in this kernel has a reason to ask for it, so the value is a bug
+  wherever it appears.
+- `ist <= 7`. The field is three bits; masking would drop the upper bits quietly
+  and the handler would run on a stack nobody chose. The index is refused instead.
+- `handler != 0`. A gate aimed at zero turns its first interrupt into a fault
+  inside the fault handler, which is the one place a fault cannot be reported.
+
+They run when a gate is installed: 256 times at boot and otherwise when a driver
+claims a vector, never inside a game loop.
+
+Testing: the demo installs two gates of its own, one on vector 0x41 aimed at a
+handler that counts and executes `iretq`, one on 0x42 with `ist = 2` that is only
+read back -- firing it would switch to a stack this demo never filled. Then it
+executes `int 0x41`. The handler returning is the proof: the demo continues past
+the interrupt and writes a second marker, which a gate pointing anywhere else
+cannot produce, because the resume depends on the frame the CPU itself pushed.
+
+The neighbours are checked as carefully as the gate: a writer that moved a base
+pointer instead of computing an index damages vectors 0x40 and 0x43, not 0x41.
+Gate 0 is read again to show the 256-gate pass still installs stub 0 unchanged
+after the write moved out of `idt_init`.
+
+One refactor detail: GCC inlines `idt_set_gate` into the `idt_init` loop at -O2, so
+the disassembly of `idt_init` shows the stores rather than a call. Asserting a call
+would have tested the optimiser, so the test asserts what matters instead -- the
+gate the boot pass builds still matches its stub.
+
+The refusal is measured: a second image asks for a DPL 3 gate, and the witness
+after the call stays zero while `kernel_assert_line` is non-zero.
+
+Result: twelve `[ PASS ]` for F-026, one hundred and fifty-eight for the suite.
+Global green, F-001 to F-026.

@@ -36,6 +36,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-023 | `tss_set_rsp0` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-023` | green |
 | F-024 | `tss_set_ist` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-024` | green |
 | F-025 | `idt_init` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-025` | green |
+| F-026 | `idt_set_gate` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-026` | green |
 
 ## Working environment
 
@@ -76,7 +77,37 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-026 and beyond, nothing written.
+Not yet verified: F-027 and beyond, nothing written.
+## Notes on F-026
+
+`idt_set_gate` is the only writer of a gate. `idt_init` fills the table by calling
+it 256 times, and anything that claims a vector later calls the same function, so
+the layout of section 3.4 lives in one place.
+
+The DPL rule is the contract, and it is the reason the function is not a plain
+store: PC-06 fixes hardware vectors at DPL 0, and a DPL 3 gate is an `int n` away
+from Ring 3. The two further checks, the IST range and the null target, are not in
+the sheet but each stands where a silent failure would otherwise be: a masked IST
+index sends a handler to a stack nobody filled, and a gate aimed at zero faults
+inside the fault handler.
+
+At -O2 the writer is inlined into the `idt_init` loop, so a test that looked for a
+`call idt_set_gate` would have been asserting an optimiser decision rather than the
+code. The test reads the gate the boot pass builds instead, and the same reader
+handles the demo's own gate.
+
+Both aliases of a symbol turn up in these reads -- the physical address in the stub
+table, the kernel-window address from a RIP-relative `lea` -- so the test reduces
+both to the low form before comparing. That is the same image seen twice, not a
+difference in behaviour.
+
+Testing: a handler installed at run time is entered once and returns through
+`iretq`, and the interrupted code continues; gates 0x40 and 0x43 keep their stubs;
+`ist = 2` is stored and read back without being fired; a DPL 3 request parks the
+machine inside the assertion.
+
+Result: twelve `[ PASS ]` for F-026, one hundred and fifty-eight for the suite.
+Global green, F-001 to F-026.
 ## Notes on F-025
 
 `idt_init` runs after the GDT and the TSS: the gates name selector `0x08` and the
