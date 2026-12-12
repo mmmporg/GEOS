@@ -18,6 +18,18 @@ FAILURES=0
 pass() { printf '[ PASS ] %s\n' "$1"; }
 fail() { printf '[ FAIL ] %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
+# Two spellings of the same byte: the image is linked at its physical address while
+# the code runs through the kernel window, so a symbol can be read back as
+# 0x00000000001019f2 or as 0xffffffff801019f2. Tests compare what the CPU holds,
+# not which alias the compiler happened to pick, so both are reduced to the low one.
+norm_addr() {
+    local a="$1"
+    a="${a#ffffffff8}"
+    a=$(printf '%s' "$a" | sed 's/^0*//')
+    [ -z "$a" ] && a=0
+    printf '%s' "$a"
+}
+
 require_tools() {
     # every unit test needs the image and the tools that observe it
     for tool in "$QEMU" "$GRUB_FILE"; do
@@ -2732,6 +2744,193 @@ unit_f025() {
     fi
 }
 
+# F-026 idt_set_gate
+# test_f026_dpl_rule: a request for DPL 3 stops inside the writer, witness untouched
+# test_f026_runtime_gate: a gate installed at run time reaches the given code and its
+#   handler returns through iretq, so the demo continues past the interrupt
+unit_f026() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "idt_set_gate" { print $2; exit }')" ]; then
+        fail "F-026 idt_set_gate is not a published symbol"
+        return
+    fi
+    pass "F-026 idt_set_gate is exported, not a private helper"
+
+    local dis
+    dis=$(objdump -d --disassemble=idt_set_gate "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<geos_assert_fail>'; then
+        pass "F-026 the DPL rule is enforced by an assertion inside the writer"
+    else
+        fail "F-026 idt_set_gate has no path to geos_assert_fail"
+    fi
+
+
+    local demo=build/setgate_demo
+    rm -rf "$demo"
+    if ! make SETGATE_DEMO=1 BUILD="$demo" iso > "$BUILD/f026_build.log" 2>&1; then
+        fail "F-026 demo image did not build, see $BUILD/f026_build.log"
+        return
+    fi
+
+    local elf="$demo/geos.elf"
+    local addr_target
+    addr_target=$(readelf -sW "$elf" | awk '$8 == "demo_setgate_target" { print $2; exit }')
+    if [ -z "$addr_target" ]; then
+        fail "F-026 the demo handler is absent from the image"
+        return
+    fi
+
+    local addrs
+    addrs=$(for s in demo_setgate_magic demo_setgate_hits demo_setgate_off \
+                     demo_setgate_sel demo_setgate_type demo_setgate_ist \
+                     demo_setgate_ist2 demo_setgate_neighbours \
+                     demo_setgate_g0_off demo_setgate_g0_type; do
+        readelf -sW "$elf" | awk -v n="$s" '$8 == n { print $2; exit }'
+    done)
+    if [ "$(printf '%s\n' "$addrs" | wc -l)" -ne 10 ]; then
+        fail "F-026 demo markers incomplete"
+        return
+    fi
+
+    local out="$BUILD/qemu_f026.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vhits voff vsel vtype vist vist2 vneigh vg0off vg0type
+    local addr_stub0
+    addr_stub0=$(readelf -sW "$elf" | awk '$8 == "isr_stub_0" { print $2; exit }')
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vhits=$(printf '%s\n' "$v" | sed -n 2p)
+    voff=$(printf '%s\n' "$v" | sed -n 3p)
+    vsel=$(printf '%s\n' "$v" | sed -n 4p)
+    vtype=$(printf '%s\n' "$v" | sed -n 5p)
+    vist=$(printf '%s\n' "$v" | sed -n 6p)
+    vist2=$(printf '%s\n' "$v" | sed -n 7p)
+    vneigh=$(printf '%s\n' "$v" | sed -n 8p)
+    vg0off=$(printf '%s\n' "$v" | sed -n 9p)
+    vg0type=$(printf '%s\n' "$v" | sed -n 10p)
+
+    local d
+    d=$(printf '%d' 0x"$vhits")
+    if [ "$d" -eq 1 ]; then
+        pass "F-026 the installed gate reached the handler exactly once"
+    else
+        fail "F-026 handler ran $d time(s)"
+    fi
+
+    if [ "$vmagic" = "00000000600d26e2" ]; then
+        pass "F-026 the handler returned and the interrupted code carried on"
+    else
+        fail "F-026 execution did not resume after the interrupt, marker 0x$vmagic"
+    fi
+
+    if [ "$(norm_addr "$vg0off")" = "$(norm_addr "$addr_stub0")" ] && \
+       [ "$(printf '%d' 0x"$vg0type")" -eq 142 ]; then
+        pass "F-026 the 256-gate pass still installs stub 0 unchanged"
+    else
+        fail "F-026 gate 0 no longer matches its stub"
+    fi
+
+    if [ "$(norm_addr "$voff")" = "$(norm_addr "$addr_target")" ]; then
+        pass "F-026 the gate holds the address it was given"
+    else
+        fail "F-026 gate target 0x$voff differs from the handler symbol"
+    fi
+
+    d=$(printf '%d' 0x"$vsel")
+    e=$(printf '%d' 0x"$vtype")
+    if [ "$d" -eq 8 ] && [ "$e" -eq 142 ]; then
+        pass "F-026 the gate keeps selector 0x08 and attribute 0x8E"
+    else
+        fail "F-026 selector $d or attribute $e wrong"
+    fi
+
+    d=$(printf '%d' 0x"$vist")
+    if [ "$d" -eq 0 ]; then
+        pass "F-026 a gate asked for IST 0 stays on the current stack"
+    else
+        fail "F-026 IST is $d, expected 0"
+    fi
+
+    d=$(printf '%d' 0x"$vist2")
+    if [ "$d" -eq 2 ]; then
+        pass "F-026 the ist argument is stored, not ignored"
+    else
+        fail "F-026 IST 2 was asked for and $d was stored"
+    fi
+
+    d=$(printf '%d' 0x"$vneigh")
+    if [ "$d" -eq 1 ]; then
+        pass "F-026 the gates on either side keep their stubs"
+    else
+        fail "F-026 writing a gate damaged a neighbour"
+    fi
+
+    local bad=build/setgate_bad
+    rm -rf "$bad"
+    if ! make SETGATE_BAD_DEMO=1 BUILD="$bad" iso > "$BUILD/f026_bad.log" 2>&1; then
+        fail "F-026 negative image did not build, see $BUILD/f026_bad.log"
+        return
+    fi
+
+    local badelf="$bad/geos.elf"
+    local waddr laddr
+    waddr=$(readelf -sW "$badelf" | awk '$8 == "demo_setgate_bad_witness" { print $2; exit }')
+    laddr=$(readelf -sW "$badelf" | awk '$8 == "kernel_assert_line" { print $2; exit }')
+    if [ -z "$waddr" ] || [ -z "$laddr" ]; then
+        fail "F-026 negative demo markers absent"
+        return
+    fi
+
+    local badout="$BUILD/qemu_f026_bad.log"
+    rm -f "$badout"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$waddr))
+        sleep 0.7
+        printf 'xp /1xg 0x%x\n' $((0x$laddr))
+        sleep 0.7
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$badout" 2>&1
+
+    tr -d '\r' < "$badout" > "$badout.clean"
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$badout.clean")
+    vneigh=$(printf '%s\n' "$v" | sed -n 1p)
+    vmagic=$(printf '%s\n' "$v" | sed -n 2p)
+
+    d=$(printf '%d' 0x"$vneigh")
+    if [ "$d" -eq 0 ]; then
+        pass "F-026 a DPL 3 request never returns, witness stays zero"
+    else
+        fail "F-026 a DPL 3 gate was accepted"
+    fi
+
+    d=$(printf '%d' 0x"$vmagic")
+    if [ "$d" -ne 0 ]; then
+        pass "F-026 the machine is parked on the line that refused it"
+    else
+        fail "F-026 nothing recorded a refusal line"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2758,7 +2957,8 @@ case "${1:-all}" in
     F-023|f023) unit_f023 ;;
     F-024|f024) unit_f024 ;;
     F-025|f025) unit_f025 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025 ;;
+    F-026|f026) unit_f026 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

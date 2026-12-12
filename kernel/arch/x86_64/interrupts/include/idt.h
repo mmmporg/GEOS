@@ -73,6 +73,23 @@ extern uint64_t g_isr_count;
  * be filled by tss_set_ist before an interrupt can use them. */
 void idt_init(void);
 
+/* Installs one gate, replacing whatever was there. `vector` is a byte, so it is a
+ * valid vector by construction and needs no range check.
+ *
+ * `dpl` must be 0 for every hardware vector (PC-06): a gate with DPL 3 is reachable
+ * from Ring 3 by an ordinary `int n`, which would hand a user program an entry into
+ * kernel code on a vector of its choosing. Nothing in this kernel has a reason to
+ * ask for that, so the value is a bug wherever it appears and GEOS_ASSERT says so.
+ *
+ * `ist` is the 3-bit index of the TSS slot the CPU switches to on entry; 0 means
+ * "stay on the current stack". It is range checked rather than masked, because
+ * masking drops bits silently and the handler would then run on the wrong stack --
+ * a fault that surfaces far from its cause.
+ *
+ * `handler` must not be null: a gate aimed at address 0 turns its first interrupt
+ * into a fault inside the fault handler. */
+void idt_set_gate(uint8_t vector, void *handler, uint8_t dpl, uint8_t ist);
+
 /* F-007, isr_stubs.asm: lidt and nothing else. */
 void load_idt(const idtr_t *descriptor);
 

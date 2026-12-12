@@ -1,4 +1,4 @@
-/* F-025: fill the 256 gates and load the register.
+/* F-025, F-026: fill the 256 gates and load the register.
  *
  * Nothing here allocates, nothing reads a table from the boot path: the addresses
  * are the 256 stubs of isr_stubs.asm, in vector order, and the only decision per
@@ -36,16 +36,26 @@ static uint8_t idt_ist_for(uint32_t vector)
 
 /* one gate, written through the field layout of section 3.4 rather than by
  * shifting a 128-bit constant: the three offset fields are exactly the three
- * places the architecture splits the address. F-026 exposes this as
- * idt_set_gate once the DPL rule it adds has a unit of its own. */
-static void idt_write_gate(uint8_t vector, const void *handler, uint8_t dpl, uint8_t ist)
+ * places the architecture splits the address.
+ *
+ * The three checks cost one compare each and run when a gate is installed, which
+ * happens 256 times at boot and otherwise only when a driver claims a vector --
+ * never in a game loop. They stay because each of them replaces a failure that is
+ * silent: a DPL 3 gate lets Ring 3 choose its entry point (PC-06), a masked IST
+ * index sends the handler to the wrong stack, and a null target recurses into the
+ * very fault it was meant to report. */
+void idt_set_gate(uint8_t vector, void *handler, uint8_t dpl, uint8_t ist)
 {
+    GEOS_ASSERT(handler != 0);
+    GEOS_ASSERT(dpl == 0U);
+    GEOS_ASSERT(ist <= 7U);
+
     idt_gate_t *gate = (idt_gate_t *)&idt64[(uint32_t)vector * sizeof(idt_gate_t)];
     uint64_t address = (uint64_t)(uintptr_t)handler;
 
     gate->offset_low = (uint16_t)(address & 0xFFFFU);
     gate->selector = IDT_KERNEL_CS;
-    gate->ist = (uint8_t)(ist & 0x07U);
+    gate->ist = ist;
     gate->type_attr = (uint8_t)(IDT_TYPE_ATTR_INTERRUPT | ((dpl & 0x03U) << 5));
     gate->offset_mid = (uint16_t)((address >> 16) & 0xFFFFU);
     gate->offset_high = (uint32_t)(address >> 32);
@@ -55,10 +65,10 @@ static void idt_write_gate(uint8_t vector, const void *handler, uint8_t dpl, uin
 void idt_init(void)
 {
     for (uint32_t vector = 0; vector < IDT_VECTOR_COUNT; ++vector) {
-        idt_write_gate((uint8_t)vector,
-                       (const void *)(uintptr_t)isr_stub_table[vector],
-                       0U,
-                       idt_ist_for(vector));
+        idt_set_gate((uint8_t)vector,
+                     (void *)(uintptr_t)isr_stub_table[vector],
+                     0U,
+                     idt_ist_for(vector));
     }
 
     /* the limit comes from the two symbols, so a table that changes size changes

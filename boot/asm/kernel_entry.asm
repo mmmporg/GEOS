@@ -86,6 +86,12 @@ extern demo_ist_bad_run
 %ifdef IDT_DEMO
 extern demo_idt_run
 %endif
+%ifdef SETGATE_DEMO
+extern demo_setgate_run
+%endif
+%ifdef SETGATE_BAD_DEMO
+extern demo_setgate_bad_run
+%endif
 
 section .text
 kernel_entry:
@@ -225,6 +231,14 @@ kernel_entry:
 %ifdef IDT_DEMO
     ; test build only: the 256 gates, then one interrupt taken through them
     call demo_idt_run
+%endif
+%ifdef SETGATE_DEMO
+    ; test build only: two gates replaced through idt_set_gate
+    call demo_setgate_run
+%endif
+%ifdef SETGATE_BAD_DEMO
+    ; test build only: a gate asked for at DPL 3, which must not be installed
+    call demo_setgate_bad_run
 %endif
 
     mov rdi, rbx
