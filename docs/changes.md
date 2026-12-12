@@ -1155,3 +1155,45 @@ after the call stays zero while `kernel_assert_line` is non-zero.
 
 Result: twelve `[ PASS ]` for F-026, one hundred and fifty-eight for the suite.
 Global green, F-001 to F-026.
+
+
+## F-027 - `isr_register`
+
+The registry is 256 pointers, and one function writes it. A driver claims a vector
+while it initialises, before that vector is unmasked, so the slot is written once
+and read afterwards -- which is why there is no lock: a lock on a path an interrupt
+can interrupt is a deadlock waiting for the first reentrant registration.
+
+Three answers, and the order of the first two is deliberate:
+
+- `GEO_E_INVAL` when the handler is null. Checked before the busy test, because a
+  null handler is a caller bug whatever the state of the vector; answering BUSY
+  would send the caller hunting for another driver. Storing null would also undo
+  the invariant that makes BUSY meaningful: a non-null slot is a claimed vector.
+- `GEO_E_BUSY` when the slot is already taken, with the first handler left in
+  place. Two drivers on one vector is a design error, and the second one has to
+  hear about it at registration rather than by watching its neighbour's interrupts.
+- `GEO_OK` otherwise, with the pointer stored.
+
+The frame type arrives with this unit out of necessity: `irq_handler_t` is
+`void (*)(interrupt_frame_t*)`, so the type has to exist before a driver can name
+it. Declaring it now also pins the layout for F-028 -- the stubs will be written to
+produce this structure, not the reverse. Its 176 bytes and the offsets of `vector`,
+`error_code` and `ss` are static assertions, so the asm and the C disagree at build
+time rather than at the first interrupt.
+
+Testing: two handlers are registered, the second claim on the same vector is
+refused, a null handler is refused both on a claimed and on a free vector, and the
+registry is still usable after a refusal. Then the whole table is walked and the
+non-null slots counted -- two. That count is the assertion the return values cannot
+make: a registry that answers correctly and scribbles on a neighbour looks perfect
+from the caller's side.
+
+Two bugs in the demo, both caught by the test rather than by reading it. The walk
+began with `mov rbx, [rel g_irq_handlers]`, which loads the first slot instead of
+the table's address, and the loop then compared a low address against a high one
+forever; and the slot test was `cmp rbx, 0`, comparing the pointer to zero, so every
+iteration counted. Fixed to `lea` and `cmp qword [rbx], 0`.
+
+Result: ten `[ PASS ]` for F-027, one hundred and sixty-eight for the suite.
+Global green, F-001 to F-027.

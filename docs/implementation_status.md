@@ -37,6 +37,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-024 | `tss_set_ist` | `arch/x86_64/gdt_tss.c` | `tests/unit_test.sh F-024` | green |
 | F-025 | `idt_init` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-025` | green |
 | F-026 | `idt_set_gate` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-026` | green |
+| F-027 | `isr_register` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-027` | green |
 
 ## Working environment
 
@@ -77,7 +78,37 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-027 and beyond, nothing written.
+Not yet verified: F-028 and beyond, nothing written.
+## Notes on F-027
+
+`isr_register` takes no lock and masks nothing. The table is written while a driver
+initialises, before its vector is unmasked, so the slot is written once and read by
+the dispatcher afterwards; a lock here would be taken on a path an interrupt can
+itself interrupt.
+
+The null-handler check comes before the busy check on purpose: null is a caller bug
+whatever the vector's state, and answering BUSY for it would misdirect the caller.
+It also protects the invariant the whole design rests on -- a non-null slot means
+claimed, a null slot means free -- which is what makes `GEO_E_BUSY` mean anything.
+
+`interrupt_frame_t` is declared here because the handler signature names it. It is
+not filled by anything yet: F-028 writes `SAVE_ALL` to produce exactly this layout,
+and the static assertions on 176 bytes and the `vector`, `error_code`, `ss` offsets
+are the contract between that assembly and this header.
+
+Testing: the demo claims two vectors, is refused a third time on one of them and
+twice for a null handler, then walks all 256 slots and counts the claimed ones. The
+count is the point: the return codes cannot see a table that was written at the
+wrong index.
+
+Both demo bugs were arithmetic on addresses, not on the registry: `mov` where `lea`
+was meant (loading slot 0 instead of the table's address, so the loop compared a low
+address with a high one and never ended), and `cmp rbx, 0` where `cmp qword [rbx], 0`
+was meant (counting every slot). The first showed up as a demo that never wrote its
+markers, the second as a count of 256.
+
+Result: ten `[ PASS ]` for F-027, one hundred and sixty-eight for the suite.
+Global green, F-001 to F-027.
 ## Notes on F-026
 
 `idt_set_gate` is the only writer of a gate. `idt_init` fills the table by calling
