@@ -92,6 +92,9 @@ extern demo_setgate_run
 %ifdef SETGATE_BAD_DEMO
 extern demo_setgate_bad_run
 %endif
+%ifdef ISRREG_DEMO
+extern demo_isrreg_run
+%endif
 
 section .text
 kernel_entry:
@@ -239,6 +242,10 @@ kernel_entry:
 %ifdef SETGATE_BAD_DEMO
     ; test build only: a gate asked for at DPL 3, which must not be installed
     call demo_setgate_bad_run
+%endif
+%ifdef ISRREG_DEMO
+    ; test build only: claim two vectors and refuse the rest
+    call demo_isrreg_run
 %endif
 
     mov rdi, rbx

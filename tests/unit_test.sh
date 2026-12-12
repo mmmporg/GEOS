@@ -2931,6 +2931,137 @@ unit_f026() {
     fi
 }
 
+# F-027 isr_register
+# test_f027_registry: one claim, a second claim refused, a null handler invalid, and
+#   the whole table walked afterwards so that nothing outside the claimed slots moved
+unit_f027() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "isr_register" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-027 isr_register is not a published symbol"
+        return
+    fi
+    pass "F-027 isr_register is exported"
+
+    local tsize
+    tsize=$(readelf -sW "$ELF" | awk '$8 == "g_irq_handlers" { print $3; exit }')
+    if [ "$tsize" -eq 2048 ]; then
+        pass "F-027 the registry is 256 pointers of 8 bytes"
+    else
+        fail "F-027 g_irq_handlers is $tsize bytes, expected 2048"
+    fi
+
+    local demo=build/isrreg_demo
+    rm -rf "$demo"
+    if ! make ISRREG_DEMO=1 BUILD="$demo" iso > "$BUILD/f027_build.log" 2>&1; then
+        fail "F-027 demo image did not build, see $BUILD/f027_build.log"
+        return
+    fi
+
+    local elf="$demo/geos.elf"
+    local addr_a addr_b
+    addr_a=$(readelf -sW "$elf" | awk '$8 == "demo_isrreg_a" { print $2; exit }')
+    addr_b=$(readelf -sW "$elf" | awk '$8 == "demo_isrreg_b" { print $2; exit }')
+    if [ -z "$addr_a" ] || [ -z "$addr_b" ]; then
+        fail "F-027 the two demo handlers are absent"
+        return
+    fi
+
+    local addrs
+    addrs=$(for s in demo_isrreg_rc_first demo_isrreg_rc_busy demo_isrreg_rc_other \
+                     demo_isrreg_rc_null_busy demo_isrreg_rc_null_free \
+                     demo_isrreg_slot41 demo_isrreg_slot42 demo_isrreg_nonzero \
+                     demo_isrreg_magic; do
+        readelf -sW "$elf" | awk -v n="$s" '$8 == n { print $2; exit }'
+    done)
+    if [ "$(printf '%s\n' "$addrs" | wc -l)" -ne 9 ]; then
+        fail "F-027 demo markers incomplete"
+        return
+    fi
+
+    local out="$BUILD/qemu_f027.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%x\n' $((0x$a))
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vfirst vbusy vother vnullbusy vnullfree vs41 vs42 vnonzero vmagic
+    vfirst=$(printf '%s\n' "$v" | sed -n 1p)
+    vbusy=$(printf '%s\n' "$v" | sed -n 2p)
+    vother=$(printf '%s\n' "$v" | sed -n 3p)
+    vnullbusy=$(printf '%s\n' "$v" | sed -n 4p)
+    vnullfree=$(printf '%s\n' "$v" | sed -n 5p)
+    vs41=$(printf '%s\n' "$v" | sed -n 6p)
+    vs42=$(printf '%s\n' "$v" | sed -n 7p)
+    vnonzero=$(printf '%s\n' "$v" | sed -n 8p)
+    vmagic=$(printf '%s\n' "$v" | sed -n 9p)
+
+    if [ "$vmagic" = "00000000600d27e1" ]; then
+        pass "F-027 the demo ran to the end, magic 0x600d27e1"
+    else
+        fail "F-027 demo did not reach the end, marker 0x$vmagic"
+        return
+    fi
+
+    # status codes are read as raw 64-bit words: -7 and -1 are easier to compare as
+    # their two's complement spelling than to convert back through dash arithmetic
+    if [ "$vfirst" = "0000000000000000" ]; then
+        pass "F-027 a free vector is claimed with GEO_OK"
+    else
+        fail "F-027 first claim returned 0x$vfirst"
+    fi
+
+    if [ "$vbusy" = "fffffffffffffff9" ]; then
+        pass "F-027 a second claim on the same vector answers GEO_E_BUSY"
+    else
+        fail "F-027 duplicate claim returned 0x$vbusy"
+    fi
+
+    if [ "$vother" = "0000000000000000" ]; then
+        pass "F-027 a refusal leaves the registry usable"
+    else
+        fail "F-027 claim after a refusal returned 0x$vother"
+    fi
+
+    if [ "$vnullbusy" = "ffffffffffffffff" ] && [ "$vnullfree" = "ffffffffffffffff" ]; then
+        pass "F-027 a null handler is GEO_E_INVAL whether the vector is taken or free"
+    else
+        fail "F-027 null handler answered 0x$vnullbusy / 0x$vnullfree"
+    fi
+
+    if [ "$(norm_addr "$vs41")" = "$(norm_addr "$addr_a")" ]; then
+        pass "F-027 the refused code did not replace the first handler"
+    else
+        fail "F-027 slot 0x41 holds 0x$vs41, expected the first handler"
+    fi
+
+    if [ "$(norm_addr "$vs42")" = "$(norm_addr "$addr_b")" ]; then
+        pass "F-027 the second vector holds the code it was given"
+    else
+        fail "F-027 slot 0x42 holds 0x$vs42"
+    fi
+
+    if [ "$(printf '%d' 0x"$vnonzero")" -eq 2 ]; then
+        pass "F-027 exactly two slots are claimed, no neighbour was touched"
+    else
+        fail "F-027 $(printf '%d' 0x"$vnonzero") slot(s) non-null, expected 2"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -2958,7 +3089,8 @@ case "${1:-all}" in
     F-024|f024) unit_f024 ;;
     F-025|f025) unit_f025 ;;
     F-026|f026) unit_f026 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026 ;;
+    F-027|f027) unit_f027 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

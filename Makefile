@@ -69,6 +69,8 @@ ASFLAGS  += $(if $(IDT_DEMO),-DIDT_DEMO)
 # test only switches: one gate replaced at runtime, and one at DPL 3
 ASFLAGS  += $(if $(SETGATE_DEMO),-DSETGATE_DEMO)
 ASFLAGS  += $(if $(SETGATE_BAD_DEMO),-DSETGATE_BAD_DEMO)
+# test only switch: the vector registry, its refusals, and the table loop
+ASFLAGS  += $(if $(ISRREG_DEMO),-DISRREG_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
