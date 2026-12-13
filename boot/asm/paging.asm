@@ -8,6 +8,8 @@
 PAGE_PRESENT equ 1 << 0
 PAGE_RW      equ 1 << 1
 PAGE_PS      equ 1 << 7
+PAGE_PWT     equ 1 << 3
+PAGE_PCD     equ 1 << 4
 PAGE_ENTRIES equ 512
 HUGE_2M      equ 0x200000
 
@@ -19,6 +21,18 @@ PML4_KERNEL  equ 511
 ; of the last PML4 slot, not the first one
 PDPT_KERNEL  equ 510
 
+; F-030 maps the local APIC page through the direct map. The window is at
+; 0xFEE00000, which is the 511th frame of the fourth gibibyte: direct map PDPT
+; entry 3, its page directory entry 511, and page table entry 224. Only the 4 KiB
+; page is mapped, not the 2 MiB frame around it, so no other device window is
+; exposed by accident; and it is mapped write combining off, cache off, because a
+; cacheable mapping of a device register is a register whose writes can sit in a
+; line and never arrive.
+PDPT_APIC    equ 3                   ; 0xFEE00000 >> 30
+PD_APIC      equ 503                 ; (0xFEE00000 >> 21) & 0x1ff
+PT_APIC      equ 0                   ; the window is 2 MiB aligned
+LAPIC_PHYS   equ 0xFEE00000
+
 section .bss
 align 4096
 global boot_pml4
@@ -28,6 +42,8 @@ global boot_pdpt_kernel
 global boot_pd_identity
 global boot_pd_direct
 global boot_pd_kernel
+global boot_pd_apic
+global boot_pt_apic
 boot_pml4:          resb 4096
 boot_pdpt_identity: resb 4096
 boot_pdpt_direct:   resb 4096
@@ -35,11 +51,14 @@ boot_pdpt_kernel:   resb 4096
 boot_pd_identity:   resb 4096
 boot_pd_direct:     resb 4096
 boot_pd_kernel:     resb 4096
+boot_pd_apic:       resb 4096
+boot_pt_apic:       resb 4096
 
 section .rodata
 align 4
 top_table_list:
     dd boot_pml4, boot_pdpt_identity, boot_pdpt_direct, boot_pdpt_kernel
+    dd boot_pd_apic, boot_pt_apic
 pd_table_list:
     dd boot_pd_identity, boot_pd_direct, boot_pd_kernel
 
@@ -50,7 +69,7 @@ build_page_tables:
     ; clear the PML4 and the three page directory pointers, a stale present bit
     ; left by the loader would map memory nobody asked for
     mov esi, top_table_list
-    mov edx, 4
+    mov edx, 6
 .zero_tables:
     mov edi, [esi]
     xor eax, eax
@@ -105,6 +124,18 @@ build_page_tables:
     mov eax, boot_pd_kernel
     or  eax, PAGE_PRESENT | PAGE_RW
     mov [boot_pdpt_kernel + PDPT_KERNEL * 8], eax
+
+    ; the local APIC page, reached through the direct map. Three levels, because
+    ; the 4 KiB granularity is the point: the device window is one page of
+    ; registers, and the frames around it belong to other devices
+    mov eax, boot_pd_apic
+    or  eax, PAGE_PRESENT | PAGE_RW
+    mov [boot_pdpt_direct + PDPT_APIC * 8], eax
+    mov eax, boot_pt_apic
+    or  eax, PAGE_PRESENT | PAGE_RW
+    mov [boot_pd_apic + PD_APIC * 8], eax
+    mov eax, LAPIC_PHYS | PAGE_PRESENT | PAGE_RW | PAGE_PCD | PAGE_PWT
+    mov [boot_pt_apic + PT_APIC * 8], eax
     ret
 
 ; F-004 enable_long_mode

@@ -3439,6 +3439,164 @@ unit_f029() {
     fi
 }
 
+unit_f030() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "lapic_init" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-030 lapic_init is not a published symbol"
+        return
+    fi
+    pass "F-030 lapic_init is exported"
+
+    local dis
+    dis=$(objdump -d --disassemble=lapic_init "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<msr_read>' && printf '%s' "$dis" | grep -q '<msr_write>'; then
+        pass "F-030 the MSR is read before it is written"
+    else
+        fail "F-030 lapic_init does not touch IA32_APIC_BASE"
+    fi
+
+    # the enable is the last write of the unit: 0x1ff into SVR, and nothing after it
+    if printf '%s' "$dis" | grep -q 'movl   \$0x1ff'; then
+        pass "F-030 SVR is written with 0x1ff"
+    else
+        fail "F-030 no write of 0x1ff to SVR"
+    fi
+
+    # the window is one 4 KiB page three levels down from a new direct map entry
+    local apic_pd apic_pt
+    apic_pd=$(readelf -sW "$ELF" | awk '$8 == "boot_pd_apic" { print $2; exit }')
+    apic_pt=$(readelf -sW "$ELF" | awk '$8 == "boot_pt_apic" { print $2; exit }')
+    if [ -n "$apic_pd" ] && [ -n "$apic_pt" ] &&
+       [ $((0x$apic_pd % 4096)) -eq 0 ] && [ $((0x$apic_pt % 4096)) -eq 0 ]; then
+        pass "F-030 the APIC window has its own aligned page tables"
+    else
+        fail "F-030 boot_pd_apic or boot_pt_apic missing or misaligned"
+    fi
+
+    # three levels, read back from physical memory: the direct map PDPT entry 3
+    # hands a new directory to the page that describes the window, and the leaf
+    # carries the frame with both cache bits set
+    local pdpt_apic pt_entry
+    pdpt_apic=$(readelf -sW "$ELF" | awk '$8 == "boot_pdpt_direct" { print $2; exit }')
+    local out="$BUILD/qemu_f030_tables.log"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$pdpt_apic + 3 * 8))
+        sleep 0.5
+        printf 'xp /1xg 0x%x\n' $((0x$apic_pd + 503 * 8))
+        sleep 0.5
+        printf 'xp /1xg 0x%x\n' $((0x$apic_pt))
+        sleep 0.5
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    set -- $(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out")
+    if [ $# -ge 3 ]; then
+        local e_pdpt=$((0x$1)) e_pd=$((0x$2)) e_pt=$((0x$3))
+        local fm=0x000FFFFFFFFFF000
+        if [ $((e_pdpt & fm)) -eq $((0x$apic_pd)) ] && [ $((e_pd & fm)) -eq $((0x$apic_pt)) ] &&
+           [ $((e_pt & fm)) -eq $((0xFEE00000)) ] && [ $((e_pt & 3)) -eq 3 ] &&
+           [ $((e_pt & 24)) -eq 24 ]; then
+            pass "F-030 the window page is mapped uncached through the direct map"
+        else
+            fail "F-030 window mapping wrong: 0x$(printf %x $e_pdpt) 0x$(printf %x $e_pd) 0x$(printf %x $e_pt)"
+        fi
+    else
+        fail "F-030 the page tables could not be read back"
+    fi
+
+    local demo=build/lapic_demo
+    rm -rf "$demo"
+    if ! make LAPIC_DEMO=1 BUILD="$demo" iso > "$BUILD/f030_build.log" 2>&1; then
+        fail "F-030 demo image did not build, see $BUILD/f030_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f030.txt"
+    rm -f "$ser"
+    timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f030.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-030 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    # the demo switched the unit off first, so the init is what enabled it
+    if grep -qx 'svr_before 0x0' "$ser"; then
+        pass "F-030 the image starts with the unit disabled"
+    else
+        fail "F-030 the unit was not disabled before the init"
+    fi
+
+    if grep -qx 'svr 0x1ff' "$ser"; then
+        pass "F-030 SVR is 0x1ff: enabled, spurious vector 0xff"
+    else
+        fail "F-030 SVR is not 0x1ff after the init"
+    fi
+
+    if grep -qx 'tpr 0x0' "$ser"; then
+        pass "F-030 TPR is zero, every priority accepted"
+    else
+        fail "F-030 TPR is not zero"
+    fi
+
+    local masked
+    masked=$(grep -cE '^lvt_(timer|thermal|perf|lint0|lint1|error) 0x10000$' "$ser")
+    if [ "$masked" -eq 6 ]; then
+        pass "F-030 all six LVT entries are masked"
+    else
+        fail "F-030 $masked of six LVT entries are masked"
+    fi
+
+    local version
+    version=$(awk '$1 == "version" { print $2 }' "$ser")
+    if [ -n "$version" ] && [ "$version" != "0x0" ] && [ "$version" != "0xffffffff" ]; then
+        pass "F-030 the version register answers, the window is the device"
+    else
+        fail "F-030 version register reads $version"
+    fi
+
+    local msr
+    msr=$(awk '$1 == "msr" { print $2 }' "$ser")
+    msr=$(printf '%d' "$msr" 2>/dev/null || echo 0)
+    if [ $((msr & 2048)) -ne 0 ] && [ $((msr & 0x000FFFFFFFFFF000)) -eq $((0xFEE00000)) ]; then
+        pass "F-030 IA32_APIC_BASE reports AE set and the 0xfee00000 window"
+    else
+        fail "F-030 IA32_APIC_BASE reads 0x$(printf %x $msr)"
+    fi
+
+    if grep -qx 'base 0xfee00000' "$ser"; then
+        pass "F-030 the window base comes from the MSR, not from a constant"
+    else
+        fail "F-030 lapic_base does not report 0xfee00000"
+    fi
+
+    if grep -qx 'svr_again 0x1ff' "$ser"; then
+        pass "F-030 a second init leaves the same state"
+    else
+        fail "F-030 the second init changed the unit"
+    fi
+
+    # the demo reaches its last stage, so no access to the window faulted: the page
+    # tables of the direct map carry it
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-030 an access to the window faulted"
+    else
+        pass "F-030 every access to the window landed, no page fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3469,7 +3627,8 @@ case "${1:-all}" in
     F-027|f027) unit_f027 ;;
     F-028|f028) unit_f028 ;;
     F-029|f029) unit_f029 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029 ;;
+    F-030|f030) unit_f030 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

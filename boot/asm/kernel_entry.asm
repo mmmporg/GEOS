@@ -104,6 +104,9 @@ extern demo_isr_unhandled_run
 %ifdef PANIC_DEMO
 extern demo_panic_run
 %endif
+%ifdef LAPIC_DEMO
+extern demo_lapic_run
+%endif
 
 section .text
 kernel_entry:
@@ -267,6 +270,10 @@ kernel_entry:
 %ifdef PANIC_DEMO
     ; test build only: a page fault nobody claimed, into the dump
     call demo_panic_run
+%endif
+%ifdef LAPIC_DEMO
+    ; test build only: enable the local APIC and record the result
+    call demo_lapic_run
 %endif
 
     mov rdi, rbx

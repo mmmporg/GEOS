@@ -22,6 +22,7 @@
 /* model specific registers, the numbers of the reference sheet section 3.5.
  * Only the ones a unit actually needs are here; the rest arrive with their
  * reader. */
+#define MSR_APIC_BASE      0x0000001BU  /* F-030: local APIC window and enable */
 #define MSR_GS_BASE        0xC0000101U  /* GS segment base, Ring 0 through swapgs */
 #define MSR_KERNEL_GS_BASE 0xC0000102U  /* the other half, exchanged by swapgs */
 
