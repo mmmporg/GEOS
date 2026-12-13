@@ -67,6 +67,20 @@ typedef void (*irq_handler_t)(interrupt_frame_t *frame);
  * meaningful, so no code outside isr_dispatch.c may assign to it. */
 extern irq_handler_t g_irq_handlers[IDT_VECTOR_COUNT];
 
+/* how many frames reached the dispatcher and which one arrived last: the two
+ * numbers a test reads after the machine has stopped */
+extern uint64_t g_isr_count;
+extern uint64_t g_isr_last_vector;
+
+/* the last vector that arrived with no handler: recorded, traced, then the machine
+ * parks, because a frame nobody claimed cannot be resumed */
+extern uint64_t g_isr_unhandled_vector;
+
+/* Enters the handler registered for frame->vector, or parks the machine if the
+ * vector is unclaimed. Called from isr_common in isr_stubs.asm with interrupts
+ * already disabled; it never enables them (EP-08, PC-14). */
+void isr_dispatch(interrupt_frame_t *frame);
+
 /* Claims `vector` for `handler`. Idempotence is not offered: a second call on a
  * claimed vector answers GEO_E_BUSY and leaves the first handler in place, so two
  * drivers cannot silently fight over one interrupt. A null handler answers

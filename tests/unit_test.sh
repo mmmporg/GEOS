@@ -3062,6 +3062,217 @@ unit_f027() {
     fi
 }
 
+# F-028 isr_dispatch
+# test_f028_frame: a claimed vector runs its handler inside a saved frame, the
+#   handler's edit to the saved rax survives the return, and a real #GP arrives with
+#   the CPU's own error code and a rip the handler can rewrite
+# test_f028_unclaimed: a vector nobody claimed is traced and never resumed
+unit_f028() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "isr_dispatch" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-028 isr_dispatch is not a published symbol"
+        return
+    fi
+    pass "F-028 isr_dispatch is exported"
+
+    local dis
+    dis=$(objdump -d --disassemble=isr_common "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<isr_dispatch>'; then
+        pass "F-028 isr_common hands the frame to the C dispatcher"
+    else
+        fail "F-028 isr_common never calls isr_dispatch"
+    fi
+
+    if printf '%s' "$dis" | grep -q 'iretq'; then
+        pass "F-028 the frame is returned through iretq"
+    else
+        fail "F-028 isr_common has no iretq"
+    fi
+
+    local pushes pops
+    pushes=$(printf '%s' "$dis" | grep -c 'push ')
+    pops=$(printf '%s' "$dis" | grep -c 'pop ')
+    if [ "$pushes" -eq 15 ] && [ "$pops" -eq 15 ]; then
+        pass "F-028 SAVE_ALL and RESTORE_ALL handle the fifteen registers"
+    else
+        fail "F-028 isr_common pushes $pushes and pops $pops, expected 15 and 15"
+    fi
+
+    if printf '%s' "$dis" | grep -q '\bsti\b'; then
+        fail "F-028 isr_common enables interrupts"
+    else
+        pass "F-028 no sti on the interrupt path"
+    fi
+
+    dis=$(objdump -d --disassemble=isr_dispatch "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '\bsti\b'; then
+        fail "F-028 isr_dispatch enables interrupts"
+    else
+        pass "F-028 the dispatcher keeps interrupts disabled (EP-08)"
+    fi
+
+    local demo=build/isr_demo
+    rm -rf "$demo"
+    if ! make ISR_DEMO=1 BUILD="$demo" iso > "$BUILD/f028_build.log" 2>&1; then
+        fail "F-028 demo image did not build, see $BUILD/f028_build.log"
+        return
+    fi
+
+    local elf="$demo/geos.elf"
+    local addr_fault
+    addr_fault=$(readelf -sW "$elf" | awk '$8 == "demo_isr_fault_site" { print $2; exit }')
+
+    local addrs
+    addrs=$(for s in demo_isr_magic demo_isr_hits50 demo_isr_hits13 demo_isr_seen_rax \
+                     demo_isr_seen_rbx demo_isr_seen_rflags demo_isr_after_rax \
+                     demo_isr_gp_err demo_isr_gp_rip; do
+        readelf -sW "$elf" | awk -v n="$s" '$8 == n { print $2; exit }'
+    done)
+    if [ "$(printf '%s\n' "$addrs" | wc -l)" -ne 9 ]; then
+        fail "F-028 demo markers incomplete"
+        return
+    fi
+
+    local out="$BUILD/qemu_f028.log"
+    rm -f "$out"
+    {
+        sleep 8
+        for a in $addrs; do
+            printf 'xp /1xg 0x%s\n' "$a"
+            sleep 0.7
+        done
+        printf 'quit\n'
+    } | timeout 50 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    tr -d '\r' < "$out" > "$out.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$out.clean")
+
+    local vmagic vh50 vh13 vrax vrbx vrflags vafter verr vrip
+    vmagic=$(printf '%s\n' "$v" | sed -n 1p)
+    vh50=$(printf '%s\n' "$v" | sed -n 2p)
+    vh13=$(printf '%s\n' "$v" | sed -n 3p)
+    vrax=$(printf '%s\n' "$v" | sed -n 4p)
+    vrbx=$(printf '%s\n' "$v" | sed -n 5p)
+    vrflags=$(printf '%s\n' "$v" | sed -n 6p)
+    vafter=$(printf '%s\n' "$v" | sed -n 7p)
+    verr=$(printf '%s\n' "$v" | sed -n 8p)
+    vrip=$(printf '%s\n' "$v" | sed -n 9p)
+
+    if [ "$vmagic" = "00000000600d28e1" ]; then
+        pass "F-028 both frames returned, magic 0x600d28e1"
+    else
+        fail "F-028 the demo did not finish, marker 0x$vmagic"
+        return
+    fi
+
+    if [ "$(printf '%d' 0x"$vh50")" -eq 1 ] && [ "$(printf '%d' 0x"$vh13")" -eq 1 ]; then
+        pass "F-028 each handler ran exactly once"
+    else
+        fail "F-028 handler counts are 0x$vh50 and 0x$vh13"
+    fi
+
+    if [ "$vrax" = "1111222233334444" ] && [ "$vrbx" = "5555666677778888" ]; then
+        pass "F-028 the handler saw the interrupted registers in the frame"
+    else
+        fail "F-028 frame held rax 0x$vrax and rbx 0x$vrbx"
+    fi
+
+    if [ "$vafter" = "000000000000aaaa" ]; then
+        pass "F-028 the handler's edit to the saved rax survives the return"
+    else
+        fail "F-028 rax after the frame is 0x$vafter, expected 0xaaaa"
+    fi
+
+    if [ "$(( $(printf '%d' 0x"$vrflags") & 512 ))" -eq 0 ]; then
+        pass "F-028 the handler ran with interrupts disabled"
+    else
+        fail "F-028 IF was set inside the handler, rflags 0x$vrflags"
+    fi
+
+    if [ "$verr" = "0000000000000098" ]; then
+        pass "F-028 the #GP frame carries the selector the CPU reported"
+    else
+        fail "F-028 error code is 0x$verr, expected 0x98"
+    fi
+
+    if [ -n "$addr_fault" ] && [ "$(norm_addr "$vrip")" = "$(norm_addr "$addr_fault")" ]; then
+        pass "F-028 the frame names the faulting instruction"
+    else
+        fail "F-028 rip 0x$vrip differs from the faulting instruction"
+    fi
+
+    local bad=build/isr_unclaimed
+    rm -rf "$bad"
+    if ! make ISR_UNCLAIMED_DEMO=1 BUILD="$bad" iso > "$BUILD/f028_bad.log" 2>&1; then
+        fail "F-028 unclaimed image did not build, see $BUILD/f028_bad.log"
+        return
+    fi
+
+    local badelf="$bad/geos.elf"
+    local waddr uaddr caddr
+    waddr=$(readelf -sW "$badelf" | awk '$8 == "demo_isr_unhandled_witness" { print $2; exit }')
+    uaddr=$(readelf -sW "$badelf" | awk '$8 == "g_isr_unhandled_vector" { print $2; exit }')
+    caddr=$(readelf -sW "$badelf" | awk '$8 == "g_isr_count" { print $2; exit }')
+    if [ -z "$waddr" ] || [ -z "$uaddr" ] || [ -z "$caddr" ]; then
+        fail "F-028 unclaimed demo markers absent"
+        return
+    fi
+
+    local ser="$BUILD/ser_f028.txt"
+    rm -f "$ser"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%s\n' "$waddr"
+        sleep 0.7
+        printf 'xp /1xg 0x%s\n' "$uaddr"
+        sleep 0.7
+        printf 'xp /1xg 0x%s\n' "$caddr"
+        sleep 0.7
+        printf 'quit\n'
+    } | timeout 45 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d \
+        -display none -monitor stdio -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f028_bad.log" 2>&1
+
+    tr -d '\r' < "$BUILD/qemu_f028_bad.log" > "$BUILD/qemu_f028_bad.log.clean"
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$BUILD/qemu_f028_bad.log.clean")
+    local vw vu vc
+    vw=$(printf '%s\n' "$v" | sed -n 1p)
+    vu=$(printf '%s\n' "$v" | sed -n 2p)
+    vc=$(printf '%s\n' "$v" | sed -n 3p)
+
+    if [ "$vw" = "0000000000000000" ]; then
+        pass "F-028 an unclaimed vector is never resumed"
+    else
+        fail "F-028 execution continued past an unclaimed vector"
+    fi
+
+    if [ "$(printf '%d' 0x"$vu")" -eq 96 ]; then
+        pass "F-028 the unclaimed vector is recorded as 0x60"
+    else
+        fail "F-028 unhandled vector recorded as 0x$vu"
+    fi
+
+    if [ "$(printf '%d' 0x"$vc")" -eq 1 ]; then
+        pass "F-028 the frame was counted before the park"
+    else
+        fail "F-028 frame count is 0x$vc"
+    fi
+
+    if [ -f "$ser" ] && grep -q 'unclaimed vector 0x60' "$ser"; then
+        pass "F-028 the unclaimed vector is traced on the serial port"
+    else
+        fail "F-028 no trace appeared on the serial port"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3090,7 +3301,8 @@ case "${1:-all}" in
     F-025|f025) unit_f025 ;;
     F-026|f026) unit_f026 ;;
     F-027|f027) unit_f027 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027 ;;
+    F-028|f028) unit_f028 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

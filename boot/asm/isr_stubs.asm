@@ -82,21 +82,65 @@ isr_stub_%1:
 %assign vec vec + 1
 %endrep
 
-; The landing point of every vector, until F-028 dispatches. It records which
-; vector arrived and how many have, then parks: an interrupt answered by silence is
-; a bug that hides, and these two fields are what a test reads.
+; F-028: the one path every vector reaches.
 ;
-; What it deliberately does not do yet: no SAVE_ALL, no interrupt_frame_t, no EOI.
-; SAVE_ALL is F-028's frame and the sheet fixes its order register by register.
+; SAVE_ALL and RESTORE_ALL are the two macros the sheet fixes by name, and their
+; order is the order of interrupt_frame_t in section 2.1 -- the struct declares
+; r15 first at offset 0, so r15 is pushed last, because the stack grows down. Any
+; reordering here silently swaps two registers in every handler and in every
+; context switch that later copies this frame.
+;
+; The C side receives rsp, which by then points at the frame, and never enables
+; interrupts: an interrupt gate already cleared IF on entry, and nothing here
+; sets it again (EP-08, PC-14). A handler that runs with IF set may be interrupted
+; by the same vector it is answering.
+%macro SAVE_ALL 0
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+%endmacro
+
+%macro RESTORE_ALL 0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+%endmacro
+
+extern isr_dispatch
+
 global isr_common
 isr_common:
-    mov rax, [rsp]              ; the vector the stub pushed
-    mov [rel g_isr_last_vector], rax
-    inc qword [rel g_isr_count]
-.hang:
-    cli
-    hlt
-    jmp .hang
+    cld                         ; the ABI wants DF clear, and a handler may assume it
+    SAVE_ALL
+    mov rdi, rsp                ; the frame, as interrupt_frame_t describes it
+    call isr_dispatch
+    RESTORE_ALL
+    add rsp, 16                 ; the vector and the error code the stub pushed
+    iretq
 
 section .rodata
 align 8
@@ -109,11 +153,7 @@ isr_stub_table:
 %assign vec vec + 1
 %endrep
 
-section .data
-align 8
-global g_isr_last_vector
-g_isr_last_vector: dq 0
-global g_isr_count
-g_isr_count:       dq 0
+; the two counters that used to live here moved into isr_dispatch.c with the
+; dispatch itself: one definition, and it is the one that increments them
 
 section .note.GNU-stack noalloc noexec nowrite progbits

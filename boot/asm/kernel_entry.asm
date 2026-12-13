@@ -95,6 +95,12 @@ extern demo_setgate_bad_run
 %ifdef ISRREG_DEMO
 extern demo_isrreg_run
 %endif
+%ifdef ISR_DEMO
+extern demo_isr_run
+%endif
+%ifdef ISR_UNCLAIMED_DEMO
+extern demo_isr_unhandled_run
+%endif
 
 section .text
 kernel_entry:
@@ -246,6 +252,14 @@ kernel_entry:
 %ifdef ISRREG_DEMO
     ; test build only: claim two vectors and refuse the rest
     call demo_isrreg_run
+%endif
+%ifdef ISR_DEMO
+    ; test build only: a frame through SAVE_ALL, then a real #GP
+    call demo_isr_run
+%endif
+%ifdef ISR_UNCLAIMED_DEMO
+    ; test build only: a vector with no handler, which must park
+    call demo_isr_unhandled_run
 %endif
 
     mov rdi, rbx

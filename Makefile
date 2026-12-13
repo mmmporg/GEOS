@@ -71,6 +71,9 @@ ASFLAGS  += $(if $(SETGATE_DEMO),-DSETGATE_DEMO)
 ASFLAGS  += $(if $(SETGATE_BAD_DEMO),-DSETGATE_BAD_DEMO)
 # test only switch: the vector registry, its refusals, and the table loop
 ASFLAGS  += $(if $(ISRREG_DEMO),-DISRREG_DEMO)
+# test only switches: the full frame path, and an unclaimed vector
+ASFLAGS  += $(if $(ISR_DEMO),-DISR_DEMO)
+ASFLAGS  += $(if $(ISR_UNCLAIMED_DEMO),-DISR_UNCLAIMED_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
