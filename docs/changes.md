@@ -1243,3 +1243,30 @@ carries `GEOS: unclaimed vector 0x60`.
 
 Result: seventeen `[ PASS ]` for F-028, one hundred and eighty-five for the suite.
 Global green, F-001 to F-028.
+
+## F-029 - `isr_panic`
+
+- `kernel/arch/x86_64/interrupts/isr_dispatch.c` - new `isr_panic`, plus a file
+  static `panic_field` that writes one `name 0xhex` line. The unclaimed branch of
+  `isr_dispatch` now calls it instead of parking, and the line it used to print is
+  gone: the banner is the trace.
+- `kernel/arch/x86_64/interrupts/include/isr.h` - `isr_panic` declared next to the
+  dispatcher it serves.
+- `boot/asm/cpu.asm` - `read_cr2`, three instructions beside the `cr3` accessors.
+- `kernel/arch/x86_64/include/cpu.h` - `read_cr2` declared, with the note that `CR2`
+  is only meaningful while handling vector 14.
+- `boot/asm/demo_panic.asm` - reads `0x0000100000000000`, which the boot tables never
+  map, so the processor raises a real #PF with nothing registered for vector 14.
+- `Makefile`, `boot/asm/kernel_entry.asm` - `PANIC_DEMO` switch.
+- `tests/unit_test.sh` - `unit_f029`, fourteen checks; `unit_f028`'s serial-port
+  assertion updated to the banner.
+
+Contract notes:
+
+- The dump is read from the frame. The live registers belong to the handler by the
+  time this runs.
+- `CR2` is printed for vector 14 only, and a second image asserts the line is
+  absent for a software-raised vector.
+- Register dump, `CR2` and the log flush are done; the ring is empty until F-039,
+  and stopping the other CPUs waits for F-033, so this stops the running CPU.
+- The suite went from 185 to 199 `[ PASS ]`.

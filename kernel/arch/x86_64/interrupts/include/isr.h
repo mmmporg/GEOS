@@ -81,6 +81,12 @@ extern uint64_t g_isr_unhandled_vector;
  * already disabled; it never enables them (EP-08, PC-14). */
 void isr_dispatch(interrupt_frame_t *frame);
 
+/* Dumps the frame on the serial port, prints CR2 for a page fault, flushes the log
+ * ring and then stops the machine. Called from isr_dispatch when a vector has no
+ * handler, and directly by whatever decides the kernel cannot continue. Never
+ * returns. */
+void isr_panic(interrupt_frame_t *frame);
+
 /* Claims `vector` for `handler`. Idempotence is not offered: a second call on a
  * claimed vector answers GEO_E_BUSY and leaves the first handler in place, so two
  * drivers cannot silently fight over one interrupt. A null handler answers

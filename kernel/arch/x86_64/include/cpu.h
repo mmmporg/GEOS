@@ -35,6 +35,12 @@ void msr_write(uint32_t msr, uint64_t value);
 uint64_t read_cr3(void);
 void write_cr3(uint64_t value);
 
+/* F-029. The linear address of the last page fault, written by the processor when
+ * the fault is raised and valid only while handling vector 14. The panic path reads
+ * it instead of trying to recover the address from the instruction, which would
+ * need a decoder. */
+uint64_t read_cr2(void);
+
 /* F-013. Invalidates every translation of one address space. The tag is ignored
  * when CR4.PCIDE is clear, because without PCID there is nothing to name and the
  * whole non global TLB goes. Global entries survive either path. */

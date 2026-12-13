@@ -3266,10 +3266,176 @@ unit_f028() {
         fail "F-028 frame count is 0x$vc"
     fi
 
-    if [ -f "$ser" ] && grep -q 'unclaimed vector 0x60' "$ser"; then
+    # F-029 replaced the park with the register dump, so the trace of an unclaimed
+    # vector is now the panic banner rather than a line of its own
+    if [ -f "$ser" ] && grep -q 'vector 0x60' "$ser"; then
         pass "F-028 the unclaimed vector is traced on the serial port"
     else
         fail "F-028 no trace appeared on the serial port"
+    fi
+}
+
+unit_f029() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "isr_panic" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-029 isr_panic is not a published symbol"
+        return
+    fi
+    pass "F-029 isr_panic is exported"
+
+    local dis
+    dis=$(objdump -d --disassemble=isr_dispatch "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<isr_panic>'; then
+        pass "F-029 the unclaimed branch hands the frame to isr_panic"
+    else
+        fail "F-029 isr_dispatch never calls isr_panic"
+    fi
+
+    dis=$(objdump -d --disassemble=isr_panic "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<serial_panic_dump>'; then
+        pass "F-029 the panic flushes the log ring"
+    else
+        fail "F-029 isr_panic never reaches serial_panic_dump"
+    fi
+
+    local demo=build/panic_demo
+    rm -rf "$demo"
+    if ! make PANIC_DEMO=1 BUILD="$demo" iso > "$BUILD/f029_build.log" 2>&1; then
+        fail "F-029 demo image did not build, see $BUILD/f029_build.log"
+        return
+    fi
+
+    local elf="$demo/geos.elf"
+    local waddr uaddr caddr
+    waddr=$(readelf -sW "$elf" | awk '$8 == "demo_panic_witness" { print $2; exit }')
+    uaddr=$(readelf -sW "$elf" | awk '$8 == "g_isr_unhandled_vector" { print $2; exit }')
+    caddr=$(readelf -sW "$elf" | awk '$8 == "g_isr_count" { print $2; exit }')
+    if [ -z "$waddr" ] || [ -z "$uaddr" ] || [ -z "$caddr" ]; then
+        fail "F-029 demo markers absent"
+        return
+    fi
+
+    local ser="$BUILD/ser_f029.txt"
+    rm -f "$ser"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%s\n' "$waddr"
+        sleep 0.7
+        printf 'xp /1xg 0x%s\n' "$uaddr"
+        sleep 0.7
+        printf 'xp /1xg 0x%s\n' "$caddr"
+        sleep 0.7
+        printf 'quit\n'
+    } | timeout 45 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -monitor stdio -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f029.log" 2>&1
+
+    tr -d '\r' < "$BUILD/qemu_f029.log" > "$BUILD/qemu_f029.log.clean"
+    local v
+    v=$(awk '/^[0-9a-f]+: / { x = $2; sub(/^0x/, "", x); print x }' "$BUILD/qemu_f029.log.clean")
+    local vw vu vc
+    vw=$(printf '%s\n' "$v" | sed -n 1p)
+    vu=$(printf '%s\n' "$v" | sed -n 2p)
+    vc=$(printf '%s\n' "$v" | sed -n 3p)
+
+    if [ ! -f "$ser" ]; then
+        fail "F-029 the panic produced no serial output"
+        return
+    fi
+
+    # the serial port delivers CR LF, and every match below is anchored
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        pass "F-029 the panic banner reached the serial port"
+    else
+        fail "F-029 no panic banner"
+    fi
+
+    if grep -qx 'vector 0xe' "$ser"; then
+        pass "F-029 the frame's vector is printed"
+    else
+        fail "F-029 vector line missing or wrong"
+    fi
+
+    if grep -qx 'error 0x0' "$ser"; then
+        pass "F-029 the #PF error code is printed"
+    else
+        fail "F-029 error line missing or wrong"
+    fi
+
+    if grep -qx 'cr2 0x100000000000' "$ser"; then
+        pass "F-029 the faulting address is read from CR2"
+    else
+        fail "F-029 CR2 line missing or wrong"
+    fi
+
+    if grep -qx 'rax 0x100000000000' "$ser"; then
+        pass "F-029 the saved registers are dumped from the frame"
+    else
+        fail "F-029 rax line missing or wrong"
+    fi
+
+    local regs
+    regs=$(grep -c '^r[a-z0-9]* 0x' "$ser")
+    if [ "$regs" -eq 18 ] && grep -qx 'cs 0x8' "$ser" && grep -qx 'ss 0x10' "$ser"; then
+        pass "F-029 fifteen registers plus rip, rsp, rflags, cs and ss"
+    else
+        fail "F-029 the dump has $regs r-named lines, expected 18 plus cs and ss"
+    fi
+
+    if [ "$vw" = "0000000000000000" ]; then
+        pass "F-029 the page fault never returns to the faulting code"
+    else
+        fail "F-029 execution continued past the page fault"
+    fi
+
+    if [ "$(printf '%d' 0x"$vu")" -eq 14 ]; then
+        pass "F-029 the unclaimed vector is recorded as 0xe"
+    else
+        fail "F-029 unhandled vector recorded as 0x$vu"
+    fi
+
+    if [ "$(printf '%d' 0x"$vc")" -eq 1 ]; then
+        pass "F-029 the frame was counted before the dump"
+    else
+        fail "F-029 frame count is 0x$vc"
+    fi
+
+    # a vector that is not a page fault leaves CR2 holding an address from some
+    # earlier fault, so the dump must not print it as evidence
+    local ser2="$BUILD/ser_f029_gp.txt"
+    rm -rf build/panic_gp
+    if ! make ISR_UNCLAIMED_DEMO=1 BUILD=build/panic_gp iso > "$BUILD/f029_gp.log" 2>&1; then
+        fail "F-029 software interrupt image did not build"
+        return
+    fi
+    rm -f "$ser2"
+    {
+        sleep 8
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom build/panic_gp/geos.iso -boot d \
+        -display none -monitor stdio -serial "file:$ser2" -no-reboot \
+        > "$BUILD/qemu_f029_gp.log" 2>&1
+
+    tr -d '\r' < "$ser2" > "$ser2.clean"
+    ser2="$ser2.clean"
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser2" && grep -qx 'vector 0x60' "$ser2"; then
+        pass "F-029 a software-raised unclaimed vector panics the same way"
+    else
+        fail "F-029 no panic for vector 0x60"
+    fi
+
+    if grep -q '^cr2 ' "$ser2"; then
+        fail "F-029 CR2 is printed for a vector that did not fault on a page"
+    else
+        pass "F-029 CR2 is only printed for a page fault"
     fi
 }
 
@@ -3302,7 +3468,8 @@ case "${1:-all}" in
     F-026|f026) unit_f026 ;;
     F-027|f027) unit_f027 ;;
     F-028|f028) unit_f028 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028 ;;
+    F-029|f029) unit_f029 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

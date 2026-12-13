@@ -74,6 +74,8 @@ ASFLAGS  += $(if $(ISRREG_DEMO),-DISRREG_DEMO)
 # test only switches: the full frame path, and an unclaimed vector
 ASFLAGS  += $(if $(ISR_DEMO),-DISR_DEMO)
 ASFLAGS  += $(if $(ISR_UNCLAIMED_DEMO),-DISR_UNCLAIMED_DEMO)
+# test only switch: a page fault with no handler, into the panic dump
+ASFLAGS  += $(if $(PANIC_DEMO),-DPANIC_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

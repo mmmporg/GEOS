@@ -9,6 +9,7 @@
 
 #include "isr.h"
 
+#include "cpu.h"
 #include "serial.h"
 
 /* the table the section names, and the reason GEO_E_BUSY exists */
@@ -54,13 +55,7 @@ void isr_dispatch(interrupt_frame_t *frame)
     }
 
     g_isr_unhandled_vector = frame->vector;
-    serial_write("GEOS: unclaimed vector ");
-    serial_write_hex(frame->vector);
-    serial_write("\r\n");
-
-    for (;;) {
-        __asm__ __volatile__("cli; hlt");
-    }
+    isr_panic(frame);
 }
 
 geos_status_t isr_register(uint8_t vector, irq_handler_t handler)
@@ -78,4 +73,74 @@ geos_status_t isr_register(uint8_t vector, irq_handler_t handler)
 
     g_irq_handlers[vector] = handler;
     return GEO_OK;
+}
+
+/* one line per field. A dump that groups four registers on a line reads better on
+ * paper and worse in a terminal that wraps, and this text is read by a human on the
+ * other end of a serial cable: the line is the unit that survives. */
+static void panic_field(const char *name, uint64_t value)
+{
+    serial_write(name);
+    serial_write(" ");
+    serial_write_hex(value);
+    serial_write("\r\n");
+}
+
+/* The last thing the kernel prints. Everything here is chosen for the one property
+ * that matters -- that it terminates: no allocation, no lock, no formatting buffer,
+ * and no call that could fault on the same cause a second time. serial_write polls
+ * LSR, so it cannot be lost to an interrupt that will never be acknowledged.
+ *
+ * The register dump is read from the frame, not from the live registers, because
+ * SAVE_ALL already copied them and the frame is what the faulting code left behind;
+ * reading the live ones would print the handler's own values.
+ *
+ * CR2 is printed only for vector 14. The register keeps the address of the last page
+ * fault and is stale for every other vector, and a stale number presented as
+ * evidence is worse than no number.
+ *
+ * Two obligations of the sheet are not met here, and both are waiting for a later
+ * unit rather than forgotten: the log ring is F-039 (log_push), so serial_panic_dump
+ * writes an empty ring today; and stopping the other CPUs needs lapic_send_ipi
+ * (F-033), which needs the LAPIC window of F-030. Until then this stops the CPU it
+ * runs on, which on the single CPU this kernel boots is all of them.
+ */
+void isr_panic(interrupt_frame_t *frame)
+{
+    serial_write("\r\n*** GEOS PANIC ***\r\n");
+    panic_field("vector", frame->vector);
+    panic_field("error", frame->error_code);
+
+    panic_field("rax", frame->rax);
+    panic_field("rbx", frame->rbx);
+    panic_field("rcx", frame->rcx);
+    panic_field("rdx", frame->rdx);
+    panic_field("rsi", frame->rsi);
+    panic_field("rdi", frame->rdi);
+    panic_field("rbp", frame->rbp);
+    panic_field("r8", frame->r8);
+    panic_field("r9", frame->r9);
+    panic_field("r10", frame->r10);
+    panic_field("r11", frame->r11);
+    panic_field("r12", frame->r12);
+    panic_field("r13", frame->r13);
+    panic_field("r14", frame->r14);
+    panic_field("r15", frame->r15);
+
+    panic_field("rip", frame->rip);
+    panic_field("cs", frame->cs);
+    panic_field("rflags", frame->rflags);
+    panic_field("rsp", frame->rsp);
+    panic_field("ss", frame->ss);
+
+    if (frame->vector == 14U) {
+        panic_field("cr2", read_cr2());
+    }
+
+    /* whatever the ring holds, oldest first; empty until F-039 fills it */
+    serial_panic_dump();
+
+    for (;;) {
+        __asm__ __volatile__("cli; hlt");
+    }
 }

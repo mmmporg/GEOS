@@ -39,6 +39,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-026 | `idt_set_gate` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-026` | green |
 | F-027 | `isr_register` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-027` | green |
 | F-028 | `isr_dispatch` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-028` | green |
+| F-029 | `isr_panic` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-029` | green |
 
 ## Working environment
 
@@ -79,7 +80,50 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-029 and beyond, nothing written.
+Not yet verified: F-030 and beyond, nothing written.
+## Notes on F-029
+
+`isr_panic` prints the frame, not the live registers. `SAVE_ALL` has already copied
+them and the frame is what the faulting code left behind; reading `rax` here would
+print the handler's own value and the dump would be a lie that looks like evidence.
+
+The output is one field per line, `name 0xhex`, twenty-four lines, plus a banner.
+One field per line because this text travels down a serial cable to a terminal of
+unknown width: a line that wraps in the middle of a value is a value a human reads
+wrong at the worst moment.
+
+`CR2` is printed only when the vector is 14. The register holds the address of the
+last page fault and nothing clears it, so for any other vector it is stale -- and a
+stale number printed under the heading `cr2` would be taken as the cause. A second
+image raises an unclaimed software interrupt and the test asserts the absence of
+that line as well as the presence of the banner.
+
+`read_cr2` is new in `boot/asm/cpu.asm`, next to the `cr3` accessors: three
+instructions, `mov rax, cr2; ret`. Reading it in the panic path is cheaper and more
+reliable than decoding the faulting instruction to recover the address.
+
+Nothing in the panic allocates, locks, formats or calls anything that could fault
+again. `serial_write` polls `LSR` and is safe from an interrupt handler, so the dump
+cannot be lost to a vector that will never be acknowledged.
+
+Two obligations of the sheet are deferred, not dropped. The log ring is F-039
+(`log_push`), so `serial_panic_dump` writes a ring that is still empty; the call is
+made now so that the day the ring fills, the panic already flushes it. Stopping the
+other CPUs needs `lapic_send_ipi` (F-033) and the window of F-030, so the panic stops
+the CPU it runs on -- which, on the single CPU this kernel boots, is all of them.
+
+The dispatcher's unclaimed branch now calls `isr_panic` instead of parking, so the
+line `GEOS: unclaimed vector 0xNN` is gone and the trace of an unclaimed vector is
+the panic banner. `unit_f028` was updated for that, and its comment says why.
+
+Testing: a real page fault. The demo reads `0x0000100000000000` -- canonical, and
+outside the one gibibyte the boot tables identity map -- with no handler registered
+for vector 14. The dump must show `vector 0xe`, `error 0x0` (not present, read,
+supervisor), `cr2 0x100000000000`, `rax 0x100000000000`, the eighteen `r`-named
+lines plus `cs` and `ss`, and the witness after the faulting load must still be zero.
+
+Result: fourteen `[ PASS ]` for F-029, one hundred and ninety-nine for the suite.
+Global green, F-001 to F-029.
 ## Notes on F-028
 
 `isr_common` is now the real path: `SAVE_ALL`, `mov rdi, rsp`, `call isr_dispatch`,

@@ -20,6 +20,16 @@ read_cr3:
     mov rax, cr3
     ret
 
+global read_cr2
+; uint64_t read_cr2(void)
+; F-029 needs it and nothing else does yet: CR2 holds the linear address of the last
+; page fault, written by the processor at the moment the fault is raised. It is
+; read in the panic path, where the frame already holds the vector and this
+; register says which address was not there.
+read_cr2:
+    mov rax, cr2
+    ret
+
 global write_cr3
 ; void write_cr3(uint64_t value)
 ; Value is taken verbatim. Two consequences worth stating: writing a CR3 whose

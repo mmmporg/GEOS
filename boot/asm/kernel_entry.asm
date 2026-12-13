@@ -101,6 +101,9 @@ extern demo_isr_run
 %ifdef ISR_UNCLAIMED_DEMO
 extern demo_isr_unhandled_run
 %endif
+%ifdef PANIC_DEMO
+extern demo_panic_run
+%endif
 
 section .text
 kernel_entry:
@@ -260,6 +263,10 @@ kernel_entry:
 %ifdef ISR_UNCLAIMED_DEMO
     ; test build only: a vector with no handler, which must park
     call demo_isr_unhandled_run
+%endif
+%ifdef PANIC_DEMO
+    ; test build only: a page fault nobody claimed, into the dump
+    call demo_panic_run
 %endif
 
     mov rdi, rbx
