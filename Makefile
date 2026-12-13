@@ -78,6 +78,8 @@ ASFLAGS  += $(if $(ISR_UNCLAIMED_DEMO),-DISR_UNCLAIMED_DEMO)
 ASFLAGS  += $(if $(PANIC_DEMO),-DPANIC_DEMO)
 # test only switch: bring the local APIC up and record its state
 ASFLAGS  += $(if $(LAPIC_DEMO),-DLAPIC_DEMO)
+# test only switch: acknowledge a real timer interrupt
+ASFLAGS  += $(if $(EOI_DEMO),-DEOI_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

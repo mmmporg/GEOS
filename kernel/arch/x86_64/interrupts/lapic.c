@@ -1,4 +1,4 @@
-/* F-030: bring the local APIC up.
+/* F-030: bring the local APIC up. F-031: acknowledge an interrupt.
  *
  * This is the first unit that talks to a device, and the device is special: it is
  * inside the CPU, it has no driver probe, and it must be on before any other
@@ -42,6 +42,14 @@ void lapic_write(uint32_t offset, uint32_t value)
 uint32_t lapic_base(void)
 {
     return g_lapic_base;
+}
+
+void lapic_eoi(void)
+{
+    /* zero, not a vector number: the register is write only and the value is
+     * ignored by the architecture. It is a store through the same volatile pointer
+     * as every other access, so the compiler cannot drop it as a dead write. */
+    lapic_write(LAPIC_EOI, 0U);
 }
 
 void lapic_init(void)

@@ -107,6 +107,9 @@ extern demo_panic_run
 %ifdef LAPIC_DEMO
 extern demo_lapic_run
 %endif
+%ifdef EOI_DEMO
+extern demo_eoi_run
+%endif
 
 section .text
 kernel_entry:
@@ -274,6 +277,10 @@ kernel_entry:
 %ifdef LAPIC_DEMO
     ; test build only: enable the local APIC and record the result
     call demo_lapic_run
+%endif
+%ifdef EOI_DEMO
+    ; test build only: periodic timer, acknowledged, measured through ISR
+    call demo_eoi_run
 %endif
 
     mov rdi, rbx

@@ -21,6 +21,7 @@
 #define LAPIC_ID        0x020U
 #define LAPIC_VERSION   0x030U
 #define LAPIC_TPR       0x080U
+#define LAPIC_EOI       0x0B0U
 #define LAPIC_SVR       0x0F0U
 #define LAPIC_LVT_TIMER   0x320U
 #define LAPIC_LVT_THERMAL 0x330U
@@ -43,6 +44,12 @@
 #define LAPIC_BASE_AE        (1ULL << 11)
 #define LAPIC_BASE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 
+/* In service register, four words of 32 bits starting at 0x100: vector v is bit
+ * v % 32 of word v / 32. Read only, and the only observable that says whether an
+ * interrupt is still being serviced. F-031's test uses it; nothing in the kernel
+ * needs it. */
+#define LAPIC_ISR       0x100U
+
 /* One MMIO read and one MMIO write. Offset must be a multiple of four and inside
  * the page: a read outside it returns whatever the neighbouring device decodes, and
  * an unaligned access to this page is a #GP, so neither case is defended against.
@@ -54,6 +61,18 @@ void lapic_write(uint32_t offset, uint32_t value);
 
 /* The window base the unit found in IA32_APIC_BASE, valid after lapic_init. */
 uint32_t lapic_base(void);
+
+/* Acknowledges the interrupt that is being serviced: one write of zero to EOI.
+ *
+ * Called after the handler has run and never before it -- the sheet is explicit,
+ * and the reason is that the EOI tells the unit the in service slot is free, so an
+ * EOI before the handler lets the same vector be delivered again while the handler
+ * is still running. Nothing is returned and nothing is waited for: the write is the
+ * acknowledgement.
+ *
+ * A spurious interrupt (vector 0xFF) is never acknowledged this way, which is why
+ * the dispatcher, not the handler, is where this is called. */
+void lapic_eoi(void);
 
 /* Enables the unit: AE=1, TPR=0, every LVT entry masked, then SVR=0x1FF. Idempotent:
  * calling it twice leaves the same state, which matters because a second CPU's boot

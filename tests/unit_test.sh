@@ -3597,6 +3597,104 @@ unit_f030() {
     fi
 }
 
+unit_f031() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "lapic_eoi" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-031 lapic_eoi is not a published symbol"
+        return
+    fi
+    pass "F-031 lapic_eoi is exported"
+
+    # one write of zero into EOI, and no other register touched
+    local dis
+    dis=$(objdump -d --disassemble=lapic_eoi "$ELF" 2>/dev/null)
+    local writes
+    writes=$(printf '%s' "$dis" | grep -c 'movl   \$0x0,(%')
+    if [ "$writes" -eq 1 ] && printf '%s' "$dis" | grep -qE 'movabs +\$0x[0-9a-f]*b0,'; then
+        pass "F-031 the acknowledgement is a single zero written to 0xb0"
+    else
+        fail "F-031 lapic_eoi does not write zero to the EOI register"
+    fi
+
+    dis=$(objdump -d --disassemble=isr_dispatch "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q '<lapic_eoi>'; then
+        pass "F-031 the dispatcher acknowledges the interrupt"
+    else
+        fail "F-031 isr_dispatch never calls lapic_eoi"
+    fi
+
+    # the guard: vectors below 0x20 are exceptions, and 0xff is spurious. The two
+    # comparisons fold into one -- 0x20 <= v < 0xff is v <= 0xde -- so either form
+    # is accepted here
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0x(de|20|1f),'; then
+        pass "F-031 the acknowledgement is gated on the vector range"
+    else
+        fail "F-031 no vector range check before the acknowledgement"
+    fi
+
+    local demo=build/eoi_demo
+    rm -rf "$demo"
+    if ! make EOI_DEMO=1 BUILD="$demo" iso > "$BUILD/f031_build.log" 2>&1; then
+        fail "F-031 demo image did not build, see $BUILD/f031_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f031.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f031.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-031 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local count isr_in vec isr_after
+    count=$(awk '$1 == "count" { print $2 }' "$ser")
+    isr_in=$(awk '$1 == "isr_handler" { print $2 }' "$ser")
+    vec=$(awk '$1 == "vec" { print $2 }' "$ser")
+    isr_after=$(awk '$1 == "isr_after" { print $2 }' "$ser")
+
+    # a unit that never acknowledges delivers one interrupt and then blocks; the
+    # second delivery is only possible because the first was acknowledged
+    if [ -n "$count" ] && [ "$count" = "0x3" ]; then
+        pass "F-031 the timer was delivered three times, so each was acknowledged"
+    else
+        fail "F-031 the timer was delivered ${count:-0} times, expected 3"
+    fi
+
+    if [ -n "$isr_in" ] && [ "$isr_in" != "0x0" ]; then
+        pass "F-031 the interrupt was in service while the handler ran"
+    else
+        fail "F-031 the in service register was empty inside the handler"
+    fi
+
+    if [ "$vec" = "0x40" ]; then
+        pass "F-031 the frame carries the vector of the delivery"
+    else
+        fail "F-031 frame vector is ${vec:-none}, expected 0x40"
+    fi
+
+    if [ "$isr_after" = "0x0" ]; then
+        pass "F-031 the acknowledgement frees the in service slot"
+    else
+        fail "F-031 the in service register still holds ${isr_after:-nothing} after the return"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-031 the demo faulted"
+    else
+        pass "F-031 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3628,7 +3726,8 @@ case "${1:-all}" in
     F-028|f028) unit_f028 ;;
     F-029|f029) unit_f029 ;;
     F-030|f030) unit_f030 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030 ;;
+    F-031|f031) unit_f031 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

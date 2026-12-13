@@ -10,6 +10,7 @@
 #include "isr.h"
 
 #include "cpu.h"
+#include "lapic.h"
 #include "serial.h"
 
 /* the table the section names, and the reason GEO_E_BUSY exists */
@@ -51,6 +52,20 @@ void isr_dispatch(interrupt_frame_t *frame)
     irq_handler_t handler = g_irq_handlers[vector];
     if (handler != 0) {
         handler(frame);
+
+        /* F-031. After the handler, never before: the acknowledgement frees the in
+         * service slot, so doing it first would let the same vector be delivered
+         * again while the handler is still running -- for a device that interrupts
+         * until acknowledged, an unbounded recursion.
+         *
+         * Only vectors 0x20 and above are acknowledged, and 0xFF never is. Below
+         * 0x20 are the processor exceptions, which the local APIC never raised and
+         * has nothing in service for; 0xFF is the spurious vector, defined to be
+         * delivered without an in service slot, so an EOI for it would free a slot
+         * that belongs to another interrupt. */
+        if (vector >= 0x20U && vector != LAPIC_SVR_VECTOR) {
+            lapic_eoi();
+        }
         return;
     }
 
