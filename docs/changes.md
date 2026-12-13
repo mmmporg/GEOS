@@ -1197,3 +1197,49 @@ iteration counted. Fixed to `lea` and `cmp qword [rbx], 0`.
 
 Result: ten `[ PASS ]` for F-027, one hundred and sixty-eight for the suite.
 Global green, F-001 to F-027.
+
+
+## F-028 - `isr_dispatch`
+
+The common path finally builds the frame the header has been describing since
+F-027. `SAVE_ALL` pushes fifteen registers, `RESTORE_ALL` pops them in the opposite
+order, and `isr_common` passes `rsp` to C in between. The order is not free: the
+stack grows down, so the register the structure puts at offset 0 must be pushed
+last. Get it wrong and every handler silently reads another register's value, and
+later every context switch copies the mistake into a thread.
+
+The dispatcher itself is short, and the length is the point: it counts the frame,
+records the vector, looks up the handler and calls it. No lock, no allocation, no
+`sti`. An interrupt gate has already cleared IF on entry and nothing here sets it
+again (EP-08, PC-14) -- a handler that runs with interrupts on can be interrupted
+by the very vector it is answering, which for a device that raises interrupts until
+acknowledged is an unbounded recursion.
+
+An unclaimed vector cannot be resumed. The sheet asks for a trace and an EOI; the
+trace goes out through `serial_write`, which takes no lock and is safe from a
+handler, and the EOI cannot be written yet because the local APIC window is not
+mapped until F-030 and has no writer until F-031. So this branch records the
+vector, writes one line to the serial port, and parks. Returning instead would
+either re-enter the same vector forever or leave a controller waiting, and a silent
+return would hide exactly the bug the branch exists for. F-029 replaces the park
+with the register dump.
+
+Testing: two real frames. The first is `int 0x50` with the handler registered for
+it; the handler reads the saved `rax`, `rbx` and `rflags` from the frame, overwrites
+the saved `rax`, and returns. The interrupted code continues with `0xaaaa` in `rax`
+-- that value can only come from the frame, so it proves both that `SAVE_ALL` wrote
+the right slot and that `RESTORE_ALL` read it back rather than the live register.
+
+The second frame is a genuine #GP: loading selector `0x99` into `ds`. The CPU pushes
+its error code before any of this code runs, so the frame carries `0x98` -- the
+selector index shifted left, which is what the architecture defines -- and a `rip`
+that the handler rewrites to a resume label. Returning there rather than repeating
+the fault proves the error-code variant of the stub has the same shape as the other
+255.
+
+The unclaimed path is measured too: a second image fires vector `0x60` with nothing
+registered, and the witness after the interrupt stays zero while the serial port
+carries `GEOS: unclaimed vector 0x60`.
+
+Result: seventeen `[ PASS ]` for F-028, one hundred and eighty-five for the suite.
+Global green, F-001 to F-028.

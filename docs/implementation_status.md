@@ -38,6 +38,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-025 | `idt_init` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-025` | green |
 | F-026 | `idt_set_gate` | `arch/x86_64/interrupts/idt.c` | `tests/unit_test.sh F-026` | green |
 | F-027 | `isr_register` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-027` | green |
+| F-028 | `isr_dispatch` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-028` | green |
 
 ## Working environment
 
@@ -78,7 +79,41 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-028 and beyond, nothing written.
+Not yet verified: F-029 and beyond, nothing written.
+## Notes on F-028
+
+`isr_common` is now the real path: `SAVE_ALL`, `mov rdi, rsp`, `call isr_dispatch`,
+`RESTORE_ALL`, `add rsp, 16`, `iretq`. The order of the pushes is the order of
+`interrupt_frame_t` read backwards, because the stack grows down and the structure
+puts `r15` at offset 0.
+
+The `add rsp, 16` pops the vector and the error code the stub pushed. It is part of
+the frame's shape, not a detail: the CPU pushed five words on the transition and the
+stub pushed two, so the seven must be accounted for in exactly that order before
+`iretq` sees `rip`.
+
+The existing counters moved from `isr_stubs.asm` into `isr_dispatch.c`. Two owners
+of `g_isr_count` is a link error, which is how this was caught; one definition, in
+the file that increments it, is where they belong now that C owns the frame.
+
+The unclaimed branch traces and parks instead of returning. It cannot do the EOI the
+sheet asks for yet: `lapic_eoi` is F-031 and the window is not mapped before F-030.
+Parking is the honest interim -- a resume would either loop on the same vector or
+leave a controller waiting, and both hide the fault.
+
+Also for later: the demo handlers return with `ret`, not `iretq`, because they are
+ordinary C-ABI functions called from `isr_dispatch`; only `isr_common` builds and
+tears down the frame.
+
+Testing: a software interrupt and a real #GP. The first proves the frame is written
+and read back -- the handler overwrites the saved `rax` and the interrupted code
+continues with the overwritten value. The second proves the error-code variant of
+the stub: `mov ds, 0x99` pushes `0x98` before our code runs, and the handler rewrites
+`frame->rip` to resume past the fault. The unclaimed vector is checked by witness,
+by the recorded number, and by the bytes on the serial port.
+
+Result: seventeen `[ PASS ]` for F-028, one hundred and eighty-five for the suite.
+Global green, F-001 to F-028.
 ## Notes on F-027
 
 `isr_register` takes no lock and masks nothing. The table is written while a driver
