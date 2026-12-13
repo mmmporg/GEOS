@@ -52,6 +52,14 @@ void lapic_eoi(void)
     lapic_write(LAPIC_EOI, 0U);
 }
 
+void lapic_arm_deadline(uint64_t tsc)
+{
+    /* Absolute, and zero disarms. Nothing is read back: the MSR is write only in
+     * the sense that it has no meaning to read, and the interrupt itself is the
+     * only thing that can report the deadline was reached. */
+    msr_write(MSR_TSC_DEADLINE, tsc);
+}
+
 void lapic_init(void)
 {
     uint64_t apic_base = msr_read(MSR_APIC_BASE);

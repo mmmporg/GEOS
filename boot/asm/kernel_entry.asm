@@ -110,6 +110,9 @@ extern demo_lapic_run
 %ifdef EOI_DEMO
 extern demo_eoi_run
 %endif
+%ifdef DEADLINE_DEMO
+extern demo_deadline_run
+%endif
 
 section .text
 kernel_entry:
@@ -281,6 +284,10 @@ kernel_entry:
 %ifdef EOI_DEMO
     ; test build only: periodic timer, acknowledged, measured through ISR
     call demo_eoi_run
+%endif
+%ifdef DEADLINE_DEMO
+    ; test build only: TSC deadline, one shot, cancelled with zero
+    call demo_deadline_run
 %endif
 
     mov rdi, rbx

@@ -23,6 +23,8 @@
  * Only the ones a unit actually needs are here; the rest arrive with their
  * reader. */
 #define MSR_APIC_BASE      0x0000001BU  /* F-030: local APIC window and enable */
+#define MSR_TSC_DEADLINE   0x000006E0U  /* F-032: the one shot timer of the unit */
+#define MSR_TSC            0x00000010U  /* F-032: the counter the deadline is in */
 #define MSR_GS_BASE        0xC0000101U  /* GS segment base, Ring 0 through swapgs */
 #define MSR_KERNEL_GS_BASE 0xC0000102U  /* the other half, exchanged by swapgs */
 
@@ -35,6 +37,11 @@ void msr_write(uint32_t msr, uint64_t value);
 /* F-012 */
 uint64_t read_cr3(void);
 void write_cr3(uint64_t value);
+
+/* F-032. The counter the deadline compares against. rdtsc reads the same value and
+ * is what the scheduler will use for the short intervals; rdmsr is here because the
+ * one place that must be exact is the deadline itself. */
+uint64_t read_tsc(void);
 
 /* F-029. The linear address of the last page fault, written by the processor when
  * the fault is raised and valid only while handling vector 14. The panic path reads

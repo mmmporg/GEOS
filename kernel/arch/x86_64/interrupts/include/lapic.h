@@ -36,6 +36,14 @@
 #define LAPIC_SVR_ENABLE  (1U << 8)
 #define LAPIC_SVR_VECTOR  0xFFU
 
+/* bits 18:17 of the timer entry: which mode it counts in. `10` is the TSC deadline
+ * mode, where the entry has no period at all and the value written to
+ * IA32_TSC_DEADLINE is the single instant it fires at; `00` is one shot off the
+ * divide clock, `01` is periodic. F-032 arms the deadline mode and nothing else,
+ * because a deadline is what a scheduler needs and a period is what it does not. */
+#define LAPIC_TIMER_MODE_MASK  (3U << 17)
+#define LAPIC_TIMER_TSC_DEADLINE (2U << 17)
+
 /* bit 16 of an LVT entry or of a mask register: the entry cannot deliver */
 #define LAPIC_LVT_MASKED  (1U << 16)
 
@@ -73,6 +81,22 @@ uint32_t lapic_base(void);
  * A spurious interrupt (vector 0xFF) is never acknowledged this way, which is why
  * the dispatcher, not the handler, is where this is called. */
 void lapic_eoi(void);
+
+/* Arms the one shot timer at an absolute TSC value: the interrupt is delivered when
+ * the counter reaches it, once. A value of zero disarms -- cancelling a pending
+ * deadline is writing zero, not masking the entry, and the architecture defines it
+ * that way so that a timer can be cancelled without recomputing anything.
+ *
+ * Preconditions, both the caller's business: CR4.TSD clear (otherwise the write is a
+ * #GP from Ring 3 and the read is one everywhere) and the LVT timer entry in TSC
+ * deadline mode with the vector the caller wants. A deadline armed while the entry
+ * is still masked is not lost -- it is pending and fires when the entry is unmasked,
+ * which is why this function does not touch the entry.
+ *
+ * The write is a single wrmsr. There is no read back and no wait: the value is
+ * absolute, so arming twice simply replaces the instant, and the kernel does not
+ * need to know whether the previous one had already fired. */
+void lapic_arm_deadline(uint64_t tsc);
 
 /* Enables the unit: AE=1, TPR=0, every LVT entry masked, then SVR=0x1FF. Idempotent:
  * calling it twice leaves the same state, which matters because a second CPU's boot

@@ -20,6 +20,17 @@ read_cr3:
     mov rax, cr3
     ret
 
+global read_tsc
+; uint64_t read_tsc(void)
+; F-032. rdtsc is not serialising, so a caller that needs the value ordered against
+; a preceding store uses a barrier around it; the deadline path does not, because a
+; deadline is absolute and being a few cycles out changes nothing.
+read_tsc:
+    rdtsc
+    shl rdx, 32
+    or  rax, rdx
+    ret
+
 global read_cr2
 ; uint64_t read_cr2(void)
 ; F-029 needs it and nothing else does yet: CR2 holds the linear address of the last

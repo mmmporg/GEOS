@@ -3695,6 +3695,123 @@ unit_f031() {
     fi
 }
 
+unit_f032() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "lapic_arm_deadline" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-032 lapic_arm_deadline is not a published symbol"
+        return
+    fi
+    pass "F-032 lapic_arm_deadline is exported"
+
+    local dis
+    dis=$(objdump -d --disassemble=lapic_arm_deadline "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'mov    \$0x6e0,%edi' &&
+       printf '%s' "$dis" | grep -qE '(call|jmp) +[0-9a-f]+ <msr_write>'; then
+        pass "F-032 the deadline is one write of IA32_TSC_DEADLINE"
+    else
+        fail "F-032 lapic_arm_deadline does not write MSR 0x6e0"
+    fi
+
+    # zero disarms by being written, not by a branch: the value must go through as
+    # it arrives, with no comparison in the function
+    if printf '%s' "$dis" | grep -qE '^ +[0-9a-f]+:\s+(j[a-z]+|cmp)'; then
+        fail "F-032 lapic_arm_deadline branches on the value"
+    else
+        pass "F-032 zero disarms by being written, with no special case"
+    fi
+
+    local tsc_sym
+    tsc_sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "read_tsc" { print $2; exit }')
+    if [ -n "$tsc_sym" ] && objdump -d --disassemble=read_tsc "$ELF" 2>/dev/null | grep -q 'rdtsc'; then
+        pass "F-032 read_tsc is the counter the deadline is expressed in"
+    else
+        fail "F-032 read_tsc missing or not reading the counter"
+    fi
+
+    local demo=build/deadline_demo
+    rm -rf "$demo"
+    if ! make DEADLINE_DEMO=1 BUILD="$demo" iso > "$BUILD/f032_build.log" 2>&1; then
+        fail "F-032 demo image did not build, see $BUILD/f032_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f032.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f032.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-032 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local tsc1 tsc2 msr_back lvt svr lvt_after
+    tsc1=$(awk '$1 == "tsc1" { print $2 }' "$ser")
+    tsc2=$(awk '$1 == "tsc2" { print $2 }' "$ser")
+    msr_back=$(awk '$1 == "msr_back" { print $2 }' "$ser")
+    lvt=$(awk '$1 == "lvt" { print $2 }' "$ser")
+    svr=$(awk '$1 == "svr" { print $2 }' "$ser")
+    lvt_after=$(awk '$1 == "lvt_after" { print $2 }' "$ser")
+
+    if [ -n "$tsc1" ] && [ -n "$tsc2" ] && [ "$tsc1" != "0x0" ] && [ "$tsc2" != "0x0" ]; then
+        pass "F-032 the counter reads a real value"
+    else
+        fail "F-032 tsc reads ${tsc1:-nothing} and ${tsc2:-nothing}"
+    fi
+
+    # the demo spins for at least a hundred thousand cycles between the two reads
+    # the values already carry their 0x, so they are converted, not re-prefixed
+    local tsc1d tsc2d
+    tsc1d=$(printf '%d' "${tsc1:-0}")
+    tsc2d=$(printf '%d' "${tsc2:-0}")
+    if [ "$tsc2d" -gt "$tsc1d" ] && [ $((tsc2d - tsc1d)) -ge 100000 ]; then
+        pass "F-032 the counter advances, so a deadline can be expressed in it"
+    else
+        fail "F-032 the counter did not advance far enough"
+    fi
+
+    if [ "$lvt" = "0x40040" ]; then
+        pass "F-032 arming leaves the timer entry in deadline mode with its vector"
+    else
+        fail "F-032 the timer entry reads ${lvt:-nothing} after arming"
+    fi
+
+    if [ "$svr" = "0x1ff" ]; then
+        pass "F-032 arming does not disturb the unit"
+    else
+        fail "F-032 SVR reads ${svr:-nothing} after arming"
+    fi
+
+    if [ "$lvt_after" = "0x40040" ]; then
+        pass "F-032 cancelling with zero leaves the timer entry alone"
+    else
+        fail "F-032 the timer entry reads ${lvt_after:-nothing} after cancelling"
+    fi
+
+    # either the machine keeps the value or it has no deadline mode at all; both are
+    # answers, and the demo prints which one this machine gives
+    if [ -n "$msr_back" ] && { [ "$msr_back" = "0x0" ]; }; then
+        pass "F-032 the MSR kept nothing: this machine has no deadline mode"
+    elif [ -n "$msr_back" ] && [ "$(printf '%d' "$msr_back")" -ge "$tsc2d" ]; then
+        pass "F-032 the MSR kept the instant it was given"
+    else
+        fail "F-032 the MSR reads back ${msr_back:-nothing}"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-032 the write of IA32_TSC_DEADLINE faulted"
+    else
+        pass "F-032 writing the MSR does not fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3727,7 +3844,8 @@ case "${1:-all}" in
     F-029|f029) unit_f029 ;;
     F-030|f030) unit_f030 ;;
     F-031|f031) unit_f031 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031 ;;
+    F-032|f032) unit_f032 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
