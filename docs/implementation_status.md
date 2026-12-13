@@ -40,6 +40,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-027 | `isr_register` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-027` | green |
 | F-028 | `isr_dispatch` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-028` | green |
 | F-029 | `isr_panic` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-029` | green |
+| F-030 | `lapic_init` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-030` | green |
 
 ## Working environment
 
@@ -80,7 +81,49 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-030 and beyond, nothing written.
+Not yet verified: F-031 and beyond, nothing written.
+## Notes on F-030
+
+The unit is four writes and one MSR, and the interesting part is the address space.
+
+`0xFEE00000` is just under four gibibytes: outside the one gibibyte the boot tables
+identity map, and outside the one gibibyte the direct map covered. So F-030 also
+extends the boot tables -- direct map PDPT entry 3, a page directory entry 503, a
+page table entry 0 -- mapping exactly one 4 KiB page, not the 2 MiB frame around it,
+and mapping it with PCD and PWT set. Two claims, both checked: only the register
+page is exposed, and the page is not cacheable. A cacheable mapping of a device
+register is a register whose writes can sit in a line and never arrive.
+
+The three indices are arithmetic, not constants chosen by hand, and getting them
+wrong is how this unit failed the first time: `503` was written as `511` and the
+first write to TPR raised a page fault at `0xFFFF8000FEE00080`. The demo image had
+no IDT loaded at that point, so the fault became a triple fault and the serial port
+stayed silent -- a useful reminder that a demo that cannot report a fault reports
+nothing at all. The demo now brings up the CPU block, the GDT, the TSS and the gates
+before it touches the unit, exactly in the order the boot path uses, so any fault
+lands in the F-029 dump.
+
+The base is read from `IA32_APIC_BASE`, not written as a constant. `lapic_base`
+returns what the MSR said, and the accessors take it from there. A machine that moved
+the window would then fault on the first access instead of quietly driving a page
+that is not the APIC.
+
+Order inside `lapic_init`: TPR and the six LVT entries first, SVR last. SVR bit 8 is
+what makes the unit deliver anything, so every entry that could deliver a vector is
+masked before the unit can deliver one. The six LVT entries are masked with vector
+zero, which is why the whole constant is written rather than ORed -- an unmasked
+thermal entry delivers interrupt 0, a divide error, the first time it fires.
+
+Testing: the demo switches the unit off before calling the init, so the 0x1ff that
+is read back afterwards is the init's doing and not the firmware's. Then TPR, the six
+LVT entries, the version register (proof that the window is the device and not empty
+memory), the MSR, `lapic_base`, and a second `lapic_init` that must leave the same
+state. The mapping itself is read back from physical memory through the monitor: the
+PDPT entry points at the new directory, that directory's entry 503 at the page table,
+and the leaf at `0xFEE00000` with both cache bits.
+
+Result: fourteen `[ PASS ]` for F-030, two hundred and thirteen for the suite.
+Global green, F-001 to F-030.
 ## Notes on F-029
 
 `isr_panic` prints the frame, not the live registers. `SAVE_ALL` has already copied

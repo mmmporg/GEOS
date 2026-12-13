@@ -1270,3 +1270,27 @@ Contract notes:
 - Register dump, `CR2` and the log flush are done; the ring is empty until F-039,
   and stopping the other CPUs waits for F-033, so this stops the running CPU.
 - The suite went from 185 to 199 `[ PASS ]`.
+
+## F-030 - `lapic_init`
+
+- `kernel/arch/x86_64/interrupts/lapic.c`, `.../include/lapic.h` - new unit:
+  `lapic_init`, plus `lapic_read`, `lapic_write` and `lapic_base` and the register
+  offsets the unit needs. The volatile lives in one place, and every later LAPIC
+  unit reads and writes through the same two functions.
+- `kernel/arch/x86_64/include/cpu.h` - `MSR_APIC_BASE`.
+- `boot/asm/paging.asm` - the local APIC page is mapped through the direct map:
+  PDPT entry 3, page directory entry 503, page table entry 0, one 4 KiB page at
+  `0xFEE00000` with PCD and PWT set. Two new tables, zeroed with the others.
+- `boot/asm/demo_lapic.asm` - disables the unit, calls `lapic_init`, and prints
+  thirteen values read back from the APIC page or the MSR.
+- `Makefile`, `boot/asm/kernel_entry.asm` - `LAPIC_DEMO` switch.
+- `tests/unit_test.sh` - `unit_f030`, fourteen checks.
+
+Contract notes:
+
+- The window is not in the identity mapped gibibyte; F-030 is the unit that maps it,
+  so the boot tables change here rather than in a later memory unit.
+- Only the 4 KiB register page is mapped, uncached, and the mapping is read back.
+- `SVR` is written last, after TPR and the six LVT entries; a second call is
+  idempotent because every CPU runs the same path.
+- The suite went from 199 to 213 `[ PASS ]`.
