@@ -41,6 +41,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-028 | `isr_dispatch` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-028` | green |
 | F-029 | `isr_panic` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-029` | green |
 | F-030 | `lapic_init` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-030` | green |
+| F-031 | `lapic_eoi` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-031` | green |
 
 ## Working environment
 
@@ -81,7 +82,37 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-031 and beyond, nothing written.
+Not yet verified: F-032 and beyond, nothing written.
+## Notes on F-031
+
+One write of zero to `0xB0`, and the interesting decisions are about *when*.
+
+The dispatcher calls it, not the handler: after the handler returns and only for
+vectors `0x20` and above, with `0xFF` excluded. Below `0x20` are the processor
+exceptions, which never set an in service bit, and `0xFF` is the spurious vector,
+defined to arrive without one -- acknowledging it would free a slot belonging to
+another interrupt. The two conditions fold into a single compare in the generated
+code (`v <= 0xde`), which the test accepts; the source keeps both halves written
+out because that is where the reason lives.
+
+After the handler and never before: the acknowledgement frees the in service slot,
+so an EOI first would let the same vector be delivered again while the handler is
+still running. For a device that interrupts until acknowledged, that is an
+unbounded recursion.
+
+Testing: this unit could only be tested with a real interrupt, so the demo arms the
+local APIC timer in periodic mode -- the one source that exists before F-032 and
+F-034 -- registers a handler for vector `0x40`, and waits for three deliveries. The
+count is the proof: a unit that never acknowledges delivers one interrupt and then
+blocks, because the vector stays in service forever.
+
+The in service register is read twice, once inside the handler and once after the
+return. Inside it holds bit 0 of the word for vectors 64..95, so the interrupt was
+really being serviced; after the return it is zero, so the acknowledgement freed the
+slot. Both numbers come from the device, not from a flag the kernel keeps.
+
+Result: nine `[ PASS ]` for F-031, two hundred and twenty-two for the suite.
+Global green, F-001 to F-031.
 ## Notes on F-030
 
 The unit is four writes and one MSR, and the interesting part is the address space.

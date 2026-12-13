@@ -1294,3 +1294,27 @@ Contract notes:
 - `SVR` is written last, after TPR and the six LVT entries; a second call is
   idempotent because every CPU runs the same path.
 - The suite went from 199 to 213 `[ PASS ]`.
+
+## F-031 - `lapic_eoi`
+
+- `kernel/arch/x86_64/interrupts/lapic.c` - `lapic_eoi`, one write of zero to the
+  EOI register, through the same accessor as every other LAPIC write.
+- `.../include/lapic.h` - `LAPIC_EOI`, `LAPIC_ISR` (read only, the observable the
+  test uses) and the declaration with the ordering rule written down.
+- `kernel/arch/x86_64/interrupts/isr_dispatch.c` - after the handler returns, a
+  vector at `0x20` or above that is not `0xFF` is acknowledged.
+- `boot/asm/demo_eoi.asm` - periodic APIC timer on vector `0x40`, handler records
+  the in service register, the interrupted code records it again after the return.
+- `Makefile`, `boot/asm/kernel_entry.asm` - `EOI_DEMO` switch.
+- `tests/unit_test.sh` - `unit_f031`, nine checks.
+
+Contract notes:
+
+- The EOI is after the handler, and the handler itself does not acknowledge; the
+  dispatcher does, which is what makes the "never before" rule enforceable in one
+  place.
+- Exceptions and the spurious vector are excluded by range and by value.
+- The test measures the in service register on both sides of the acknowledgement,
+  and counts three deliveries of a periodic timer, which is only possible if each
+  one was acknowledged.
+- The suite went from 213 to 222 `[ PASS ]`.
