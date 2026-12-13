@@ -42,6 +42,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-029 | `isr_panic` | `arch/x86_64/interrupts/isr_dispatch.c` | `tests/unit_test.sh F-029` | green |
 | F-030 | `lapic_init` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-030` | green |
 | F-031 | `lapic_eoi` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-031` | green |
+| F-032 | `lapic_arm_deadline` | done |
 
 ## Working environment
 
@@ -82,7 +83,16 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-032 and beyond, nothing written.
+Not yet verified: F-033 and beyond, nothing written.
+## Notes on F-032
+
+`lapic_arm_deadline` writes `IA32_TSC_DEADLINE` and nothing else; zero is the
+cancel. `read_tsc` exposes the counter. QEMU's TCG does not implement deadline
+mode (the MSR reads back zero, no interrupt arrives) and this machine has no KVM,
+so delivery is not verifiable here; the unit test covers the counter, the
+non-disturbance of the timer entry and SVR, the absence of a fault, and the read
+back value as a diagnostic.
+
 ## Notes on F-031
 
 One write of zero to `0xB0`, and the interesting decisions are about *when*.

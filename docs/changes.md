@@ -1318,3 +1318,34 @@ Contract notes:
   and counts three deliveries of a periodic timer, which is only possible if each
   one was acknowledged.
 - The suite went from 213 to 222 `[ PASS ]`.
+
+## F-032 — `lapic_arm_deadline`
+
+`lapic_arm_deadline(uint64_t tsc)` writes `IA32_TSC_DEADLINE` (`0x6E0`) and nothing
+else: a non-zero value arms the one shot to that instant on the time stamp counter,
+zero cancels it. The counter is read with `read_tsc()`, which is `rdtsc` and keeps
+the whole 64 bits. Which vector it raises is not the function's business; that is
+programmed by the caller in the timer entry, where the mode bits decide that the
+entry is read as an instant rather than as a count.
+
+One consequence of writing exactly the value it is given: cancelling is a write of
+zero, not a branch, so nothing about the function varies with its input.
+
+### What this machine cannot show
+
+Under QEMU's TCG, the MSR reads back as zero immediately after being written and no
+interrupt ever arrives. QEMU's userspace local APIC does not implement deadline
+mode; the in kernel APIC does, and that requires KVM, which this test machine does
+not offer. `-cpu max` makes no difference and `-cpu host` cannot start without
+KVM. So the delivery of the interrupt is not observable here and F-032's unit test
+asserts only what is: that the counter the deadline is expressed in reads and
+advances, that arming and cancelling leave the timer entry and the SVR exactly as
+they were, that writing the MSR does not fault, and that the MSR either keeps the
+instant or keeps nothing at all. The demo prints `msr_back` so the run on a KVM
+host will say which.
+
+This matters beyond F-032: `scheduler_tick` (F-066) needs a time source that can be
+verified on this machine. The APIC timer in one shot or periodic mode is proven to
+work here (F-031 delivers repeatedly), so the tick will be driven by a programmed
+count rather than by a deadline, unless deadline mode turns out to be needed and
+KVM becomes available.
