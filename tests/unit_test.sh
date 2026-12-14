@@ -3662,12 +3662,17 @@ unit_f031() {
     vec=$(awk '$1 == "vec" { print $2 }' "$ser")
     isr_after=$(awk '$1 == "isr_after" { print $2 }' "$ser")
 
-    # a unit that never acknowledges delivers one interrupt and then blocks; the
-    # second delivery is only possible because the first was acknowledged
-    if [ -n "$count" ] && [ "$count" = "0x3" ]; then
-        pass "F-031 the timer was delivered three times, so each was acknowledged"
+    # a unit that never acknowledges delivers one interrupt and then blocks, so the
+    # second delivery is only possible because the first was acknowledged. How many
+    # arrive before the demo stops reading is not ours to decide -- it depends on
+    # how fast the host retires the spin loop -- so the count is bounded, not pinned.
+    # Two is the proof; an upper bound only catches a runaway.
+    local countd
+    countd=$(printf '%d' "${count:-0}")
+    if [ "$countd" -ge 2 ] && [ "$countd" -le 64 ]; then
+        pass "F-031 the timer was delivered $countd times, so each was acknowledged"
     else
-        fail "F-031 the timer was delivered ${count:-0} times, expected 3"
+        fail "F-031 the timer was delivered ${count:-0} times, outside 2..64"
     fi
 
     if [ -n "$isr_in" ] && [ "$isr_in" != "0x0" ]; then
