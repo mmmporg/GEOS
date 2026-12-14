@@ -1344,6 +1344,13 @@ they were, that writing the MSR does not fault, and that the MSR either keeps th
 instant or keeps nothing at all. The demo prints `msr_back` so the run on a KVM
 host will say which.
 
+Confirmed on real hardware: the same image run under QEMU with KVM and `-cpu host`
+reads back `msr_back 0x64116279` for `tsc2 0x28769879`, which is exactly
+`tsc2 + 0x3B9ACA00`. So the MSR takes the instant it is given and the write path is
+correct; the zero was QEMU's userspace APIC, not the code. Delivery of the
+interrupt is still unproven, because the demo cancels before the instant arrives;
+that needs a demo that arms a near deadline, enables interrupts and waits.
+
 This matters beyond F-032: `scheduler_tick` (F-066) needs a time source that can be
 verified on this machine. The APIC timer in one shot or periodic mode is proven to
 work here (F-031 delivers repeatedly), so the tick will be driven by a programmed
