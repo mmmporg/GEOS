@@ -43,6 +43,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-030 | `lapic_init` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-030` | green |
 | F-031 | `lapic_eoi` | `arch/x86_64/interrupts/lapic.c` | `tests/unit_test.sh F-031` | green |
 | F-032 | `lapic_arm_deadline` | done |
+| F-033 | `lapic_send_ipi` | done |
 
 ## Working environment
 
@@ -83,7 +84,15 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-033 and beyond, nothing written.
+Not yet verified: F-034 and beyond, nothing written.
+## Notes on F-033
+
+`lapic_send_ipi` writes the destination half before the half that sends, builds the
+low half as `vector | assert` with fixed delivery and physical destination, and
+returns only when the delivery status bit is clear. Verified with a self IPI: the
+register reads back `0x4041`, the frame carries `0x41`, the handler runs once, and
+the delivery took the normal path rather than a shortcut.
+
 ## Notes on F-032
 
 `lapic_arm_deadline` writes `IA32_TSC_DEADLINE` and nothing else; zero is the

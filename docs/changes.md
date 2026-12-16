@@ -1356,3 +1356,39 @@ verified on this machine. The APIC timer in one shot or periodic mode is proven 
 work here (F-031 delivers repeatedly), so the tick will be driven by a programmed
 count rather than by a deadline, unless deadline mode turns out to be needed and
 KVM becomes available.
+
+## F-033 — `lapic_send_ipi`
+
+`lapic_send_ipi(cpu_id_t target, uint8_t vector)` sends one fixed, physical,
+asserted interrupt message to the CPU whose per CPU block is `target`. The
+destination written is the block's `lapic_id`, not the index: the two are the same
+number only on a machine whose ids happen to be dense, and the block has carried the
+real id since boot.
+
+The order is the contract. The high half -- the destination -- is written first,
+because writing the low half is what issues the message; the reverse order would
+send the vector to whatever destination the register still held. The low half is
+then the vector with the assert bit, delivery mode fixed and destination physical
+both being zero. The function returns only once the delivery status bit is clear,
+so a return means the unit accepted the message; it says nothing about the other CPU
+having taken it, which nothing in this architecture reports.
+
+A target outside the table is refused by an assertion. A target that exists but has
+not been brought up is the caller's mistake: the promise on `target` is that its
+block has been filled, which is what "ONLINE" will mean when the second CPU exists
+(F-040 and later). Nothing here is used before then.
+
+### What the demo shows
+
+A self IPI is the only delivery this machine can prove, the second CPU not existing
+yet, and it is a real test: the sender is the receiver, so the handler running is
+direct evidence. With interrupts off the message stays pending until `sti`, which is
+why the demo sends first and enables after. Observed: the command register reads
+back `0x4041` -- vector `0x41`, assert set, mode and destination fields zero -- the
+delivery status is clear on return, the handler sees `0x41` in the frame, and it runs
+exactly once.
+
+One observation worth keeping: the command register is **not** zero before the first
+send (`0xc4610` on this machine, left over from the firmware's own startup
+messages). The function writes the whole low half rather than ORing into it, which
+is why that residue cannot leak into a message.
