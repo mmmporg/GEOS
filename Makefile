@@ -82,6 +82,7 @@ ASFLAGS  += $(if $(LAPIC_DEMO),-DLAPIC_DEMO)
 ASFLAGS  += $(if $(EOI_DEMO),-DEOI_DEMO)
 # test only switch: one shot TSC deadline, measured
 ASFLAGS  += $(if $(DEADLINE_DEMO),-DDEADLINE_DEMO)
+ASFLAGS  += $(if $(IPI_DEMO),-DIPI_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

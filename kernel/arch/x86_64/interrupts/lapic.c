@@ -1,4 +1,5 @@
-/* F-030: bring the local APIC up. F-031: acknowledge an interrupt.
+/* F-030: bring the local APIC up. F-031: acknowledge an interrupt. F-033: send
+ * one to another CPU.
  *
  * This is the first unit that talks to a device, and the device is special: it is
  * inside the CPU, it has no driver probe, and it must be on before any other
@@ -10,6 +11,9 @@
 #include "lapic.h"
 
 #include "cpu.h"
+#include "cpu_local.h"
+#include "kernel/kernel_main.h"
+#include "kernel/assert.h"
 
 /* Where the window sits in the address space the kernel runs in. The physical page
  * is mapped once, at boot, through the direct map -- see the APIC block of
@@ -58,6 +62,35 @@ void lapic_arm_deadline(uint64_t tsc)
      * the sense that it has no meaning to read, and the interrupt itself is the
      * only thing that can report the deadline was reached. */
     msr_write(MSR_TSC_DEADLINE, tsc);
+}
+
+void lapic_send_ipi(cpu_id_t target, uint8_t vector)
+{
+    GEOS_ASSERT((uint32_t)target < (uint32_t)MAX_CPUS);
+
+    /* The destination is the APIC id of the target, which the per-CPU block got
+     * from CPUID at boot. It is not the cpu index: on a machine whose ids are
+     * sparse the two numbers are unrelated, and sending to the index would deliver
+     * to whichever processor happens to own that id, possibly none. */
+    uint32_t dest = g_cpu_locals[target].lapic_id;
+
+    /* High first. The low half is the trigger, so writing it before the
+     * destination is set would send the vector to whatever was in the register
+     * last. */
+    lapic_write(LAPIC_ICR_HIGH, dest << LAPIC_ICR_DEST_SHIFT);
+
+    lapic_write(LAPIC_ICR_LOW,
+                (uint32_t)vector |
+                LAPIC_ICR_MODE_FIXED |
+                LAPIC_ICR_DEST_PHYSICAL |
+                LAPIC_ICR_LEVEL_ASSERT);
+
+    /* Until the bit clears the message has not been accepted by the unit, and a
+     * second send would be dropped. Reading the register is the wait: an MMIO read
+     * of the ICR is ordered against the write that started it, so no barrier is
+     * needed and no delay is inserted. */
+    while ((lapic_read(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_PENDING) != 0U) {
+    }
 }
 
 void lapic_init(void)

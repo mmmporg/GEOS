@@ -3817,6 +3817,127 @@ unit_f032() {
     fi
 }
 
+unit_f033() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "lapic_send_ipi" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-033 lapic_send_ipi is not a published symbol"
+        return
+    fi
+    pass "F-033 lapic_send_ipi is exported"
+
+    local dis
+    dis=$(objdump -d --disassemble=lapic_send_ipi "$ELF" 2>/dev/null)
+
+    # the low half is the trigger, so the destination has to be in place first:
+    # the reference to 0x310 must come before the reference to 0x300
+    local hi lo
+    hi=$(printf '%s' "$dis" | grep -n 'movabs \$0xffff800000000310' | cut -d: -f1 | head -1)
+    lo=$(printf '%s' "$dis" | grep -n 'movabs \$0xffff800000000300' | cut -d: -f1 | head -1)
+    if [ -n "$hi" ] && [ -n "$lo" ] && [ "$hi" -lt "$lo" ]; then
+        pass "F-033 the destination is written before the half that sends"
+    else
+        fail "F-033 the two halves are not written in the sending order"
+    fi
+
+    # destination << 24, physical id in the top byte
+    if printf '%s' "$dis" | grep -qE 'shl +\$0x18,%e'; then
+        pass "F-033 the destination goes into the top byte"
+    else
+        fail "F-033 the destination is not shifted into place"
+    fi
+
+    # fixed delivery is mode 0 and physical is bit 11 clear, so the only bits set
+    # beyond the vector are the assert bit
+    if printf '%s' "$dis" | grep -qE 'or +\$0x4000,%r'; then
+        pass "F-033 the message is fixed, physical and asserted"
+    else
+        fail "F-033 the low half is not built with the assert bit"
+    fi
+
+    # the wait is on the delivery status bit, read back from the register
+    if printf '%s' "$dis" | grep -qE 'test +\$0x10,%ah' &&
+       printf '%s' "$dis" | grep -qE 'jne +[0-9a-f]+ <lapic_send_ipi'; then
+        pass "F-033 the return waits for the message to be accepted"
+    else
+        fail "F-033 the delivery status bit is not polled"
+    fi
+
+    # the target is an index into the block table, and the id comes out of it
+    if printf '%s' "$dis" | grep -qE '0x[0-9a-f]*34\(%rbx\)'; then
+        pass "F-033 the APIC id comes from the block, not from the index"
+    else
+        fail "F-033 the destination is not read out of cpu_local"
+    fi
+
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0x1f,%dil' &&
+       printf '%s' "$dis" | grep -q '<geos_assert_fail>'; then
+        pass "F-033 an index outside the table is refused"
+    else
+        fail "F-033 there is no bound on the target index"
+    fi
+
+    local demo=build/ipi_demo
+    rm -rf "$demo"
+    if ! make IPI_DEMO=1 BUILD="$demo" iso > "$BUILD/f033_build.log" 2>&1; then
+        fail "F-033 demo image did not build, see $BUILD/f033_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f033.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f033.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-033 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local icr_low pending vec count
+    icr_low=$(awk '$1 == "icr_low" { print $2 }' "$ser")
+    pending=$(awk '$1 == "pending" { print $2 }' "$ser")
+    vec=$(awk '$1 == "vec" { print $2 }' "$ser")
+    count=$(awk '$1 == "count" { print $2 }' "$ser")
+
+    # vector 0x41 with the assert bit and nothing else: fixed, physical, no shorthand
+    if [ "$icr_low" = "0x4041" ]; then
+        pass "F-033 the command register holds the vector and the mode it was given"
+    else
+        fail "F-033 the command register reads ${icr_low:-nothing}, expected 0x4041"
+    fi
+
+    if [ "$pending" = "0x0" ]; then
+        pass "F-033 the message left before the function returned"
+    else
+        fail "F-033 the delivery is still pending after the return"
+    fi
+
+    if [ "$vec" = "0x41" ]; then
+        pass "F-033 the interrupt arrived carrying its own vector"
+    else
+        fail "F-033 the frame carries ${vec:-nothing}, expected 0x41"
+    fi
+
+    if [ "$count" = "0x1" ]; then
+        pass "F-033 the message was delivered exactly once"
+    else
+        fail "F-033 the handler ran ${count:-0} times, expected 1"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-033 the send or the delivery faulted"
+    else
+        pass "F-033 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3850,7 +3971,8 @@ case "${1:-all}" in
     F-030|f030) unit_f030 ;;
     F-031|f031) unit_f031 ;;
     F-032|f032) unit_f032 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032 ;;
+    F-033|f033) unit_f033 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -113,6 +113,9 @@ extern demo_eoi_run
 %ifdef DEADLINE_DEMO
 extern demo_deadline_run
 %endif
+%ifdef IPI_DEMO
+extern demo_ipi_run
+%endif
 
 section .text
 kernel_entry:
@@ -288,6 +291,10 @@ kernel_entry:
 %ifdef DEADLINE_DEMO
     ; test build only: TSC deadline, one shot, cancelled with zero
     call demo_deadline_run
+%endif
+%ifdef IPI_DEMO
+    ; test build only: send an interrupt to this CPU and let it arrive
+    call demo_ipi_run
 %endif
 
     mov rdi, rbx

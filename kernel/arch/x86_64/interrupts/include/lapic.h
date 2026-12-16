@@ -17,6 +17,8 @@
 
 #include <stdint.h>
 
+#include "types.h"
+
 /* register offsets from the window base, in bytes */
 #define LAPIC_ID        0x020U
 #define LAPIC_VERSION   0x030U
@@ -97,6 +99,44 @@ void lapic_eoi(void);
  * absolute, so arming twice simply replaces the instant, and the kernel does not
  * need to know whether the previous one had already fired. */
 void lapic_arm_deadline(uint64_t tsc);
+
+/* Interrupt command register, two 32-bit halves at 0x300 and 0x310. The low half
+ * carries the vector and the meaning of the message, the high half the destination.
+ * Writing the low half is what sends: the destination must already be in the high
+ * half, which is why F-033 writes them in that order and not the other way.
+ *
+ * Only one shape of message is used -- fixed delivery, physical destination,
+ * asserted -- because that is the only one an IPI needs to wake or nudge another
+ * CPU. NMI, INIT, startup and lowest priority all go through the same register and
+ * none of them is a thing this kernel sends yet. */
+#define LAPIC_ICR_LOW   0x300U
+#define LAPIC_ICR_HIGH  0x310U
+
+#define LAPIC_ICR_DELIVERY_MODE_MASK  (7U << 8)
+#define LAPIC_ICR_MODE_FIXED          (0U << 8)   /* deliver the vector */
+#define LAPIC_ICR_DEST_PHYSICAL       (0U << 11)  /* the high half is an APIC id */
+#define LAPIC_ICR_LEVEL_ASSERT        (1U << 14)  /* what fixed delivery requires */
+#define LAPIC_ICR_DELIVERY_PENDING    (1U << 12)  /* read only: not accepted yet */
+#define LAPIC_ICR_DEST_SHIFT          24U
+
+/* Sends vector `vector` to the CPU whose block is `target`: fixed delivery,
+ * physical destination, asserted.
+ *
+ * The target is an index into cpu_local, not an APIC id -- the two differ on a
+ * machine whose ids are sparse, and the block already resolved one into the other
+ * at boot. A target that has not been brought up is the caller's mistake, not this
+ * function's: the promise is that the block exists, and the assertion checks only
+ * that the index is inside the table.
+ *
+ * The send is complete when the delivery status bit clears, and this waits for it.
+ * That wait is what makes the function's return mean "the message left", which is
+ * the only thing a caller can know: delivery to the other CPU is not reported here,
+ * and an interrupt that arrives after this returns is normal.
+ *
+ * Interrupts are not enabled or disabled here. A message sent to the sending CPU
+ * itself stays pending until the flags allow it to be taken, so a caller that
+ * expects its own handler to run must have interrupts on. */
+void lapic_send_ipi(cpu_id_t target, uint8_t vector);
 
 /* Enables the unit: AE=1, TPR=0, every LVT entry masked, then SVR=0x1FF. Idempotent:
  * calling it twice leaves the same state, which matters because a second CPU's boot
