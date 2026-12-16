@@ -33,6 +33,13 @@ PD_APIC      equ 503                 ; (0xFEE00000 >> 21) & 0x1ff
 PT_APIC      equ 0                   ; the window is 2 MiB aligned
 LAPIC_PHYS   equ 0xFEE00000
 
+; F-034 maps the I/O APIC the same way, two 2 MiB frames below: 0xFEC00000 is page
+; directory entry 502 of the same table, page table entry 0, one 4 KiB page. The
+; registers are not cacheable for the same reason the local unit's were not.
+PD_IOAPIC    equ 502                 ; (0xFEC00000 >> 21) & 0x1ff
+PT_IOAPIC    equ 0
+IOAPIC_PHYS  equ 0xFEC00000
+
 section .bss
 align 4096
 global boot_pml4
@@ -44,6 +51,7 @@ global boot_pd_direct
 global boot_pd_kernel
 global boot_pd_apic
 global boot_pt_apic
+global boot_pt_ioapic
 boot_pml4:          resb 4096
 boot_pdpt_identity: resb 4096
 boot_pdpt_direct:   resb 4096
@@ -53,12 +61,13 @@ boot_pd_direct:     resb 4096
 boot_pd_kernel:     resb 4096
 boot_pd_apic:       resb 4096
 boot_pt_apic:       resb 4096
+boot_pt_ioapic:     resb 4096
 
 section .rodata
 align 4
 top_table_list:
     dd boot_pml4, boot_pdpt_identity, boot_pdpt_direct, boot_pdpt_kernel
-    dd boot_pd_apic, boot_pt_apic
+    dd boot_pd_apic, boot_pt_apic, boot_pt_ioapic
 pd_table_list:
     dd boot_pd_identity, boot_pd_direct, boot_pd_kernel
 
@@ -69,7 +78,7 @@ build_page_tables:
     ; clear the PML4 and the three page directory pointers, a stale present bit
     ; left by the loader would map memory nobody asked for
     mov esi, top_table_list
-    mov edx, 6
+    mov edx, 7
 .zero_tables:
     mov edi, [esi]
     xor eax, eax
@@ -136,6 +145,13 @@ build_page_tables:
     mov [boot_pd_apic + PD_APIC * 8], eax
     mov eax, LAPIC_PHYS | PAGE_PRESENT | PAGE_RW | PAGE_PCD | PAGE_PWT
     mov [boot_pt_apic + PT_APIC * 8], eax
+
+    ; the I/O APIC page, same directory, the neighbouring entry
+    mov eax, boot_pt_ioapic
+    or  eax, PAGE_PRESENT | PAGE_RW
+    mov [boot_pd_apic + PD_IOAPIC * 8], eax
+    mov eax, IOAPIC_PHYS | PAGE_PRESENT | PAGE_RW | PAGE_PCD | PAGE_PWT
+    mov [boot_pt_ioapic + PT_IOAPIC * 8], eax
     ret
 
 ; F-004 enable_long_mode

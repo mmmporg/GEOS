@@ -3938,6 +3938,175 @@ unit_f033() {
     fi
 }
 
+unit_f034() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "ioapic_init" { print $2; exit }')
+    if [ -z "$sym" ]; then
+        fail "F-034 ioapic_init is not a published symbol"
+        return
+    fi
+    pass "F-034 ioapic_init is exported"
+
+    # the interface is two registers: the selector, then the window that answers for
+    # whatever it holds. The order inside one access is the whole contract.
+    local dis
+    dis=$(objdump -d --disassemble=ioapic_write "$ELF" 2>/dev/null)
+    local sel win
+    sel=$(printf '%s' "$dis" | grep -n 'mov    %edi,(%rax)' | cut -d: -f1 | head -1)
+    win=$(printf '%s' "$dis" | grep -n 'mov    %esi,0x10(%rax)' | cut -d: -f1 | head -1)
+    if [ -n "$sel" ] && [ -n "$win" ] && [ "$sel" -lt "$win" ]; then
+        pass "F-034 a write selects the register before it reaches the window"
+    else
+        fail "F-034 the selector is not written before the window"
+    fi
+
+    dis=$(objdump -d --disassemble=ioapic_init "$ELF" 2>/dev/null)
+
+    # identity and size come from the unit: ID from bits 27:24 of register 0, the
+    # last entry index from bits 23:16 of register 1, plus one
+    if printf '%s' "$dis" | grep -qE 'shr +\$0x18,%e' &&
+       printf '%s' "$dis" | grep -qE 'shr +\$0x10,%e' &&
+       printf '%s' "$dis" | grep -qE 'lea +0x1\(%rdx\),%e'; then
+        pass "F-034 the id and the entry count are read from the unit"
+    else
+        fail "F-034 the size is not taken from the version register"
+    fi
+
+    # every entry masked, low half 0x10000 written into the window
+    if printf '%s' "$dis" | grep -qE 'movl +\$0x10000,0x10\(%r'; then
+        pass "F-034 every redirection entry is written masked"
+    else
+        fail "F-034 the mask bit is never written to an entry"
+    fi
+
+    # the loop runs to the count the unit reported, not to a constant
+    if printf '%s' "$dis" | grep -qE 'cmp +%e(si|dx),%e(dx|si)' &&
+       printf '%s' "$dis" | grep -qE 'jne +[0-9a-f]+ <ioapic_init'; then
+        pass "F-034 the pass covers every entry the unit has"
+    else
+        fail "F-034 the loop is not bounded by the reported count"
+    fi
+
+    # the high half is written too, so a destination left by the firmware cannot
+    # survive into an entry that later gets unmasked
+    if printf '%s' "$dis" | grep -qE 'movl +\$0x0,0x10\(%r'; then
+        pass "F-034 the destination half is zeroed with the mask"
+    else
+        fail "F-034 the destination half is not written"
+    fi
+
+    # the window is one page three levels down, cache off, like the local unit's
+    local io_pd io_pt
+    io_pd=$(readelf -sW "$ELF" | awk '$8 == "boot_pd_apic" { print $2; exit }')
+    io_pt=$(readelf -sW "$ELF" | awk '$8 == "boot_pt_ioapic" { print $2; exit }')
+    if [ -n "$io_pt" ] && [ $((0x$io_pt % 4096)) -eq 0 ]; then
+        pass "F-034 the I/O APIC window has its own aligned page table"
+    else
+        fail "F-034 boot_pt_ioapic missing or misaligned"
+    fi
+
+    local out="$BUILD/qemu_f034_tables.log"
+    {
+        sleep 8
+        printf 'xp /1xg 0x%x\n' $((0x$io_pd + 502 * 8))
+        sleep 0.5
+        printf 'xp /1xg 0x%x\n' $((0x$io_pt))
+        sleep 0.5
+        printf 'quit\n'
+    } | timeout 40 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$ISO" -boot d \
+        -display none -monitor stdio -serial none -no-reboot \
+        > "$out" 2>&1
+
+    set -- $(awk '/^[0-9a-f]+: / { v = $NF; sub(/\r$/, "", v); sub(/^0x/, "", v); print v }' "$out")
+    if [ $# -ge 2 ]; then
+        local e_pd=$((0x$1)) e_pt=$((0x$2))
+        local fm=0x000FFFFFFFFFF000
+        if [ $((e_pd & fm)) -eq $((0x$io_pt)) ] && [ $((e_pd & 3)) -eq 3 ] &&
+           [ $((e_pt & fm)) -eq $((0xFEC00000)) ] && [ $((e_pt & 3)) -eq 3 ] &&
+           [ $((e_pt & 24)) -eq 24 ]; then
+            pass "F-034 the window is mapped uncached through the direct map"
+        else
+            fail "F-034 window mapping wrong: 0x$(printf %x $e_pd) 0x$(printf %x $e_pt)"
+        fi
+    else
+        fail "F-034 the page tables could not be read back"
+    fi
+
+    local demo=build/ioapic_demo
+    rm -rf "$demo"
+    if ! make IOAPIC_DEMO=1 BUILD="$demo" iso > "$BUILD/f034_build.log" 2>&1; then
+        fail "F-034 demo image did not build, see $BUILD/f034_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f034.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f034.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-034 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local id entries gsi r0_low r0_high rl_low rl_high unmasked
+    id=$(awk '$1 == "id" { print $2 }' "$ser")
+    entries=$(awk '$1 == "entries" { print $2 }' "$ser")
+    gsi=$(awk '$1 == "gsi" { print $2 }' "$ser")
+    r0_low=$(awk '$1 == "r0_low" { print $2 }' "$ser")
+    r0_high=$(awk '$1 == "r0_high" { print $2 }' "$ser")
+    rl_low=$(awk '$1 == "rl_low" { print $2 }' "$ser")
+    rl_high=$(awk '$1 == "rl_high" { print $2 }' "$ser")
+    unmasked=$(awk '$1 == "unmasked" { print $2 }' "$ser")
+
+    # 24 entries is what this chip reports, and the demo derived it rather than
+    # assuming it: the value is the last index plus one
+    if [ "$entries" = "0x18" ]; then
+        pass "F-034 the unit reports 24 redirection entries"
+    else
+        fail "F-034 entries reads ${entries:-nothing}, expected 0x18"
+    fi
+
+    if [ "$gsi" = "0x0" ]; then
+        pass "F-034 the GSI base passed in is the one recorded"
+    else
+        fail "F-034 the GSI base reads ${gsi:-nothing}"
+    fi
+
+    if [ "$r0_low" = "0x10000" ] && [ "$rl_low" = "0x10000" ]; then
+        pass "F-034 the first and last entries read back masked"
+    else
+        fail "F-034 entry state: first ${r0_low:-none}, last ${rl_low:-none}"
+    fi
+
+    if [ "$r0_high" = "0x0" ] && [ "$rl_high" = "0x0" ]; then
+        pass "F-034 no destination survived from the firmware's routing"
+    else
+        fail "F-034 destination halves read ${r0_high:-none} and ${rl_high:-none}"
+    fi
+
+    # counted over every entry rather than sampled: one unmasked pin is a pin that
+    # fires a vector nobody handles
+    if [ "$unmasked" = "0x0" ]; then
+        pass "F-034 no entry is left unmasked"
+    else
+        fail "F-034 ${unmasked:-?} entries are still unmasked"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-034 the window access faulted"
+    else
+        pass "F-034 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -3972,7 +4141,8 @@ case "${1:-all}" in
     F-031|f031) unit_f031 ;;
     F-032|f032) unit_f032 ;;
     F-033|f033) unit_f033 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033 ;;
+    F-034|f034) unit_f034 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

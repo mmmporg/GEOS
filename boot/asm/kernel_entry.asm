@@ -116,6 +116,9 @@ extern demo_deadline_run
 %ifdef IPI_DEMO
 extern demo_ipi_run
 %endif
+%ifdef IOAPIC_DEMO
+extern demo_ioapic_run
+%endif
 
 section .text
 kernel_entry:
@@ -295,6 +298,10 @@ kernel_entry:
 %ifdef IPI_DEMO
     ; test build only: send an interrupt to this CPU and let it arrive
     call demo_ipi_run
+%endif
+%ifdef IOAPIC_DEMO
+    ; test build only: bring the I/O APIC up quiet and read the state back
+    call demo_ioapic_run
 %endif
 
     mov rdi, rbx
