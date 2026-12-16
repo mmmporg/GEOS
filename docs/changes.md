@@ -1392,3 +1392,36 @@ One observation worth keeping: the command register is **not** zero before the f
 send (`0xc4610` on this machine, left over from the firmware's own startup
 messages). The function writes the whole low half rather than ORing into it, which
 is why that residue cannot leak into a message.
+
+## F-034 — `ioapic_init`
+
+The I/O APIC is the second half of the interrupt controller: the local unit delivers
+what the CPU raises, this one turns a pin going high into a vector. Its interface is
+two registers -- a selector at `0x00` and a window at `0x10` that answers for
+whatever the selector holds -- and that indirection is why every access here takes a
+register number rather than an address.
+
+`ioapic_init(uint32_t mmio, uint32_t gsi_base)` learns the unit instead of assuming
+it. The id comes from bits 27:24 of register 0; the entry count from bits 23:16 of
+register 1, which hold the index of the last entry, plus one. This chip answers 24,
+not the 16 an older one had, and a loop bounded by a constant would either stop short
+or write past the end into a register the unit discards.
+
+Then every entry is written masked, low half then high half. The low half carries the
+mask, which is what silences the pin; the high half is zeroed so that no destination
+the firmware installed survives into an entry that gets unmasked later. Level versus
+edge and active high versus low are per pin facts from the MADT and belong to F-035's
+routing, so nothing here presumes either.
+
+The window is a new page in the boot tables: `0xFEC00000` is page directory entry 502
+of the same directory the local unit's window uses, page table entry 0, one 4 KiB
+page mapped read write with both cache bits set. Cacheable device registers are
+registers whose writes can sit in a line and never arrive.
+
+### What the demo shows
+
+The state left behind, read back from the unit: id `0x0`, `0x18` entries, GSI base
+`0x0`, the first and last entries both reading `0x10000` in the low half and `0x0` in
+the high, and a count over all 24 entries finding none unmasked. A single unmasked
+pin would be a pin that fires a vector nobody answers, and the count is the direct
+statement of that rather than a sample.
