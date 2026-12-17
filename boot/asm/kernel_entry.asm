@@ -122,6 +122,9 @@ extern demo_ioapic_run
 %ifdef ROUTE_DEMO
 extern demo_route_run
 %endif
+%ifdef ACPI_DEMO
+extern demo_acpi_run
+%endif
 
 section .text
 kernel_entry:
@@ -309,6 +312,10 @@ kernel_entry:
 %ifdef ROUTE_DEMO
     ; test build only: route an external line and let the UART pull it
     call demo_route_run
+%endif
+%ifdef ACPI_DEMO
+    ; test build only: find and validate the root pointer
+    call demo_acpi_run
 %endif
 
     mov rdi, rbx

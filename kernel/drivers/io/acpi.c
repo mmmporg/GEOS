@@ -1,0 +1,194 @@
+/* F-036: find the root pointer and validate it.
+ *
+ * This is the first unit that reads memory the kernel did not put there. The
+ * tables live in whatever the firmware left, below one gibibyte, and the boot
+ * tables map all of it, so the reads are plain loads through the direct map -- with
+ * a volatile on them, because the bytes are not the kernel's and the compiler has
+ * no business folding a checksum pass over memory it thinks cannot change.
+ *
+ * Nothing here trusts the firmware. A pointer that does not say "RSD PTR ", a
+ * checksum that does not close, a length that could not be a real table: each is
+ * a refusal and not a warning, because a table read from the wrong address is a
+ * machine that configures its interrupts from garbage.
+ */
+
+#include "acpi.h"
+
+#include "types.h"
+
+#define DIRECT_MAP_BASE 0xFFFF800000000000ULL
+
+/* the root pointer lives in one of these two windows */
+#define ACPI_EBDA_START   0x000000000009FC00ULL
+#define ACPI_EBDA_END     0x00000000000A0000ULL
+#define ACPI_BIOS_START   0x00000000000E0000ULL
+#define ACPI_BIOS_END     0x0000000000100000ULL
+
+/* the pointer is 36 bytes; anything claiming to be longer than a page and shorter
+ * than its own header is not a table */
+#define ACPI_RSDP_MIN_LEN 36U
+#define ACPI_RSDP_MAX_LEN 4096U
+
+/* a root table smaller than its header, or bigger than this, is not one */
+#define ACPI_SDT_MIN_LEN  36U
+#define ACPI_SDT_MAX_LEN  0x00100000U
+
+static uint64_t g_acpi_root;
+static uint32_t g_acpi_entries;
+static uint32_t g_acpi_entry_size;
+static uint8_t  g_acpi_revision;
+static uint8_t  g_acpi_xsdt;
+
+static volatile const uint8_t *acpi_bytes(uint64_t phys)
+{
+    return (volatile const uint8_t *)(uintptr_t)(DIRECT_MAP_BASE + phys);
+}
+
+/* Sum of `length` bytes, folded to eight bits. The definition of a valid table is
+ * that this sum is zero, so nothing here subtracts the checksum field. */
+static uint32_t sum_bytes(uint64_t phys, uint32_t length)
+{
+    volatile const uint8_t *p = acpi_bytes(phys);
+    uint32_t sum = 0;
+
+    for (uint32_t i = 0; i < length; i++) {
+        sum += p[i];
+    }
+    return sum & 0xFFU;
+}
+
+static int signature_is_rsdp(uint64_t phys)
+{
+    static const char want[8] = { 'R', 'S', 'D', ' ', 'P', 'T', 'R', ' ' };
+    volatile const uint8_t *p = acpi_bytes(phys);
+
+    for (uint32_t i = 0; i < 8; i++) {
+        if (p[i] != (uint8_t)want[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+uint64_t acpi_root_table(void)
+{
+    return g_acpi_root;
+}
+
+uint32_t acpi_root_entries(void)
+{
+    return g_acpi_entries;
+}
+
+uint32_t acpi_entry_size(void)
+{
+    return g_acpi_entry_size;
+}
+
+uint8_t acpi_revision(void)
+{
+    return g_acpi_revision;
+}
+
+uint8_t acpi_uses_xsdt(void)
+{
+    return g_acpi_xsdt;
+}
+
+geos_status_t acpi_parse_rsdp(uint64_t rsdp_phys)
+{
+    /* nothing is published until the whole pointer has been accepted: a half
+     * validated root is worse than none, because the next unit would use it */
+    g_acpi_root = 0;
+    g_acpi_entries = 0;
+    g_acpi_entry_size = 0;
+    g_acpi_revision = 0;
+    g_acpi_xsdt = 0;
+
+    if (rsdp_phys == 0 || !signature_is_rsdp(rsdp_phys)) {
+        return GEO_E_INVAL;
+    }
+
+    /* the 1.0 checksum covers the first twenty bytes only, and every machine has
+     * it whether or not it also has the extended one */
+    if (sum_bytes(rsdp_phys, 20U) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    volatile const uint8_t *p = acpi_bytes(rsdp_phys);
+    uint8_t revision = p[15];
+    uint32_t length = (uint32_t)p[20] | ((uint32_t)p[21] << 8) |
+                      ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24);
+    uint64_t xsdt = (uint64_t)p[24] | ((uint64_t)p[25] << 8) |
+                    ((uint64_t)p[26] << 16) | ((uint64_t)p[27] << 24) |
+                    ((uint64_t)p[28] << 32) | ((uint64_t)p[29] << 40) |
+                    ((uint64_t)p[30] << 48) | ((uint64_t)p[31] << 56);
+    uint32_t rsdt = (uint32_t)p[16] | ((uint32_t)p[17] << 8) |
+                    ((uint32_t)p[18] << 16) | ((uint32_t)p[19] << 24);
+
+    /* revision 2 and later: the extended sum covers the whole structure, and its
+     * length has to be one a structure of this kind could have. A revision 1
+     * pointer has neither, and demanding them would reject a correct table. */
+    if (revision >= 2U) {
+        if (length < ACPI_RSDP_MIN_LEN || length > ACPI_RSDP_MAX_LEN) {
+            return GEO_E_INVAL;
+        }
+        if (sum_bytes(rsdp_phys, length) != 0U) {
+            return GEO_E_INVAL;
+        }
+    }
+
+    uint64_t root = 0;
+    uint32_t entry_size = 4;
+
+    if (revision >= 2U && xsdt != 0) {
+        root = xsdt;
+        entry_size = 8;
+    } else {
+        root = rsdt;
+    }
+
+    if (root == 0) {
+        return GEO_E_INVAL;
+    }
+
+    /* The root table's own header says how long it is, and its checksum has to close
+     * too: a root pointer that is valid and a root table that is not would send the
+     * next unit walking through memory. */
+    volatile const uint8_t *h = acpi_bytes(root);
+    uint32_t root_length = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
+                           ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+
+    if (root_length < ACPI_SDT_MIN_LEN || root_length > ACPI_SDT_MAX_LEN) {
+        return GEO_E_INVAL;
+    }
+    if (sum_bytes(root, root_length) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    g_acpi_root = root;
+    g_acpi_entry_size = entry_size;
+    g_acpi_entries = (root_length - ACPI_SDT_MIN_LEN) / entry_size;
+    g_acpi_revision = revision;
+    g_acpi_xsdt = (uint8_t)(entry_size == 8U);
+
+    return GEO_OK;
+}
+
+uint64_t acpi_find_rsdp(void)
+{
+    uint64_t ranges[2][2] = {
+        { ACPI_EBDA_START, ACPI_EBDA_END },
+        { ACPI_BIOS_START, ACPI_BIOS_END },
+    };
+
+    for (uint32_t r = 0; r < 2; r++) {
+        for (uint64_t addr = ranges[r][0]; addr < ranges[r][1]; addr += 16U) {
+            if (signature_is_rsdp(addr) && acpi_parse_rsdp(addr) == GEO_OK) {
+                return addr;
+            }
+        }
+    }
+
+    return 0;
+}

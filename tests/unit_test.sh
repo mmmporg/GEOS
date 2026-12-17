@@ -4230,6 +4230,169 @@ unit_f035() {
     fi
 }
 
+# F-036: the root pointer is validated before anything reads the tables it names.
+unit_f036() {
+    require_tools
+
+    local name
+    for name in acpi_parse_rsdp acpi_find_rsdp acpi_root_table acpi_root_entries \
+                acpi_entry_size acpi_revision acpi_uses_xsdt; do
+        if [ -z "$(readelf -sW "$ELF" | awk -v n="$name" '$5 == "GLOBAL" && $8 == n { print $2; exit }')" ]; then
+            fail "F-036 $name is not a published symbol"
+            return
+        fi
+    done
+    pass "F-036 the parser and its accessors are published"
+
+    local dis
+    dis=$(objdump -d --disassemble=acpi_parse_rsdp "$ELF" 2>/dev/null)
+
+    # the revision is read from byte 15 of the structure, which is only true if the
+    # wire layout is the packed one and not something the compiler padded
+    if printf '%s' "$dis" | grep -qE 'movzbl +0xf\(%r'; then
+        pass "F-036 revision is read at offset 15"
+    else
+        fail "F-036 the revision is not read at offset 15"
+    fi
+
+    # the extended sum covers a length that came from the structure, and that length
+    # is bounded: 4096 - 36 is the largest offset the range test can allow
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0xfdc'; then
+        pass "F-036 the length carried by the pointer is bounded before use"
+    else
+        fail "F-036 the length is used unbounded"
+    fi
+
+    # a sum folded to eight bits, and the branch that refuses a nonzero one
+    if printf '%s' "$dis" | grep -qE 'and +\$0xff,' && printf '%s' "$dis" | grep -q 'jne'; then
+        pass "F-036 the checksum is folded to eight bits and refused when it is not zero"
+    else
+        fail "F-036 no folded checksum comparison"
+    fi
+
+    local demo=build/acpi_demo
+    rm -rf "$demo"
+    if ! make ACPI_DEMO=1 BUILD="$demo" iso > "$BUILD/f036_build.log" 2>&1; then
+        fail "F-036 demo image did not build, see $BUILD/f036_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f036.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f036.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-036 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local rsdp status revision xsdt root entries esize refused
+    rsdp=$(awk '$1 == "rsdp" { print $2 }' "$ser")
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    revision=$(awk '$1 == "revision" { print $2 }' "$ser")
+    xsdt=$(awk '$1 == "xsdt" { print $2 }' "$ser")
+    root=$(awk '$1 == "root" { print $2 }' "$ser")
+    entries=$(awk '$1 == "entries" { print $2 }' "$ser")
+    esize=$(awk '$1 == "esize" { print $2 }' "$ser")
+
+    # the finder searched the two windows the specification reserves and nothing else
+    if [ -n "$rsdp" ]; then
+        local dec
+        dec=$(printf '%d' "$rsdp")
+        if { [ "$dec" -ge 654336 ] && [ "$dec" -lt 655360 ]; } || \
+           { [ "$dec" -ge 917504 ] && [ "$dec" -lt 1048576 ]; }; then
+            pass "F-036 the root pointer is found inside a reserved window"
+        else
+            fail "F-036 the root pointer is outside both windows: $rsdp"
+        fi
+    else
+        fail "F-036 no root pointer was found"
+    fi
+
+    if [ "$status" = "0x0" ]; then
+        pass "F-036 the pointer found on the machine is accepted"
+    else
+        fail "F-036 the pointer was refused, status ${status:-nothing}"
+    fi
+
+    # whichever root table the revision calls for, the pair has to agree: the XSDT
+    # holds eight-byte entries, the RSDT four, and the count is derived from that
+    if [ -n "$root" ] && [ "$root" != "0x0" ] && [ -n "$entries" ] && [ "$(printf '%d' "$entries")" -ge 1 ]; then
+        if { [ "$xsdt" = "0x1" ] && [ "$esize" = "0x8" ]; } || \
+           { [ "$xsdt" = "0x0" ] && [ "$esize" = "0x4" ]; }; then
+            pass "F-036 the root table is resolved with the entry width it implies"
+        else
+            fail "F-036 xsdt $xsdt with entry size ${esize:-nothing}"
+        fi
+    else
+        fail "F-036 the root table resolved to $root with $entries entries"
+    fi
+
+    refused=$(awk '$1 == "refused" { print $2 }' "$ser")
+    if [ "$refused" = "0xffffffffffffffff" ]; then
+        pass "F-036 an address holding no pointer is refused with GEO_E_INVAL"
+    else
+        fail "F-036 a bad address returned ${refused:-nothing}"
+    fi
+
+    # a revision 2 pointer built for the test: the machine under QEMU reports
+    # revision 0, so without this the XSDT branch would never run
+    local s_status s_rev s_xsdt s_root s_entries s_esize s_want
+    s_status=$(awk '$1 == "synth_status" { print $2 }' "$ser")
+    s_rev=$(awk '$1 == "synth_revision" { print $2 }' "$ser")
+    s_xsdt=$(awk '$1 == "synth_xsdt" { print $2 }' "$ser")
+    s_root=$(awk '$1 == "synth_root" { print $2 }' "$ser")
+    s_entries=$(awk '$1 == "synth_entries" { print $2 }' "$ser")
+    s_esize=$(awk '$1 == "synth_esize" { print $2 }' "$ser")
+    s_want=$(awk '$1 == "synth_want" { print $2 }' "$ser")
+
+    if [ "$s_status" = "0x0" ] && [ "$s_rev" = "0x2" ]; then
+        pass "F-036 a revision 2 pointer is accepted"
+    else
+        fail "F-036 the revision 2 pointer returned ${s_status:-nothing} at revision ${s_rev:-nothing}"
+    fi
+
+    if [ "$s_xsdt" = "0x1" ] && [ "$s_root" = "$s_want" ] && [ -n "$s_want" ]; then
+        pass "F-036 the 64-bit address is chosen and the 32-bit one ignored"
+    else
+        fail "F-036 xsdt $s_xsdt, root ${s_root:-nothing}, expected ${s_want:-nothing}"
+    fi
+
+    if [ "$s_entries" = "0x1" ] && [ "$s_esize" = "0x8" ]; then
+        pass "F-036 the XSDT entry count is derived at eight bytes each"
+    else
+        fail "F-036 $s_entries entries of ${s_esize:-nothing} bytes"
+    fi
+
+    # both sums are load bearing: breaking either one alone must be refused
+    local bad_v1 bad_ext
+    bad_v1=$(awk '$1 == "bad_v1" { print $2 }' "$ser")
+    bad_ext=$(awk '$1 == "bad_ext" { print $2 }' "$ser")
+
+    if [ "$bad_v1" = "0xffffffffffffffff" ]; then
+        pass "F-036 a broken 1.0 checksum is refused"
+    else
+        fail "F-036 a broken 1.0 checksum returned ${bad_v1:-nothing}"
+    fi
+
+    if [ "$bad_ext" = "0xffffffffffffffff" ]; then
+        pass "F-036 a broken extended checksum is refused"
+    else
+        fail "F-036 a broken extended checksum returned ${bad_ext:-nothing}"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-036 the scan or the parse faulted"
+    else
+        pass "F-036 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -4266,7 +4429,8 @@ case "${1:-all}" in
     F-033|f033) unit_f033 ;;
     F-034|f034) unit_f034 ;;
     F-035|f035) unit_f035 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035 ;;
+    F-036|f036) unit_f036 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
