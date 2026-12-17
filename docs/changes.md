@@ -1628,3 +1628,52 @@ the filler — and the oldest line appears exactly once in the whole capture, at
 where it was first printed. That is the overwrite proved from the reader's side: what
 the ring no longer holds cannot be dumped, and what it does hold is what was written
 last.
+
+## F-040 — `pmm_init`
+
+New files:
+
+- `kernel/mm/include/multiboot2.h` — the block GRUB2 hands over: header, `mb2_tag_t`,
+  the memory map tag (type 6) and its 24-byte entries, the module tag (type 9), each
+  packed with a static assertion on its size. The opaque `struct mb2_info` of
+  `kernel_main.h` is given its shape here, so this is also where `mb2_info_t` comes
+  from.
+- `kernel/mm/include/pmm.h` — `PAGE_SIZE`, `PMM_MAX_PHYS`/`PMM_MAX_FRAMES`,
+  `page_entry_t`, `pmm_state_t` exactly as §2 gives it, `g_pmm`, and `pmm_init`.
+- `kernel/mm/pmm.c` — the bitmap, `PMM_MAX_FRAMES / 64` words of it, in `.bss`.
+- `boot/asm/demo_pmm.asm` — the demo: builds the bitmap, then reads bits back by frame
+  number and recounts the whole table in assembly.
+
+Changed:
+
+- `Makefile` — `-Ikernel/mm/include`, and the `PMM_DEMO` build variant.
+- `boot/asm/boot.asm` — the information block is copied to `0x70000` before the page
+  tables are built, and `EDI` is set from that copy before `enable_long_mode`.
+- `boot/asm/kernel_entry.asm` — `kernel_boot_info` is published unconditionally, from
+  the argument it receives.
+- `boot/linker.ld` — `kernel_start` and `kernel_end`, so `pmm_init` can reserve the
+  image without hardcoding its extent.
+- `tests/unit_test.sh` — `unit_f040`, 18 checks.
+
+Contract notes:
+
+- The order is the design: everything taken, then released. Releasing first and then
+  reserving fails open — one forgotten structure and the allocator hands the same frame
+  out twice. Failing closed costs memory and nothing else.
+- Only `type 1` entries are released, and only between their frame-aligned ends: a
+  frame with one byte of firmware in it is not a frame the allocator may use.
+- Frame zero is taken after the release, because `0` is the error return of every
+  allocator in the kernel.
+- `first_usable` and `last_usable` are read off the finished bitmap, not off the map:
+  after the reservations, "where memory is" and "what is left of it" are different
+  answers. Both are frames that can actually be handed out.
+- The bitmap is sized from the highest `type 1` address, not the highest address
+  mentioned: the firmware window just under 4 GiB would multiply it by eight for
+  nothing. More than `PMM_MAX_PHYS` is `GEO_E_INVAL`, not a truncation.
+- `pmm_init` refuses rather than faults: no block, a size smaller than the header, no
+  map, a tag that runs past the end of the block, an entry stride that does not divide
+  the tag, no available memory at all, more memory than the bitmap describes.
+- The relocations in `_start` are part of this unit because the block is unreadable
+  without them. GRUB2 put it at `0x12a000`, which is `boot_pd_kernel`; the copy at
+  `0x70000` is what the kernel reads, and `pmm_init` reserves it like any other
+  structure it was handed.

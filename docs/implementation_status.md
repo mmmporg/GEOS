@@ -50,6 +50,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-037 | `acpi_madt_foreach` | done |
 | F-038 | `panic` | done |
 | F-039 | `log_push` | done |
+| F-040 | `pmm_init` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-040` | green |
 
 ## Working environment
 
@@ -90,7 +91,27 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-040 and beyond, nothing written.
+Not yet verified: F-041 and beyond, nothing written.
+
+## Notes on F-040
+
+`pmm_init` builds the frame bitmap from the memory map in the only order that fails
+closed: every frame taken, then the `type 1` ranges released. On this machine the map
+describes 131039 frames of 512 MiB, 130844 of them free after the image, the block that
+describes memory, frame zero and the memory hole under 1 MiB are reserved. `free_count`
+is checked against a recount of every bit of the bitmap, and four frames are looked up
+by number: frame zero, the first and last frame of the image, and the frame holding the
+information block.
+
+This unit also found and fixed a defect that had been in the boot path since F-003:
+GRUB2 places the information block inside this image's own `.bss`, so the page tables
+overwrote it before any kernel code could read it — and `build_page_tables` uses `EDI`
+as its cursor, which is exactly the register `kernel_entry` takes its argument in, so
+the pointer arriving in the kernel was `boot_pd_kernel`. `_start` now copies the block
+to `0x70000` before anything writes, and restores `EDI` from that copy after the tables
+are built. The demo confirms the kernel reads `info 0x70000` and that this frame is
+reserved.
+
 ## Notes on F-039
 
 `log_push` appends a message byte by byte, indexed by the head masked to 64 KiB, and
