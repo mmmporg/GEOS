@@ -4703,6 +4703,127 @@ unit_f038() {
     fi
 }
 
+# F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f039() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "log_push" { print $2; exit }')" ]; then
+        fail "F-039 log_push is not a published symbol"
+        return
+    fi
+    pass "F-039 log_push is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=log_push "$ELF" 2>/dev/null)
+
+    # the index is the head truncated to the ring size, which is the mask and the
+    # reason the size has to be a power of two
+    if printf '%s' "$dis" | grep -qE 'movzwl +%ax'; then
+        pass "F-039 the ring index is the head folded to the ring size"
+    else
+        fail "F-039 the index is not masked"
+    fi
+
+    # the head is published once, after the bytes -- never inside the loop
+    local stores
+    stores=$(printf '%s' "$dis" | grep 'g_log_head' | grep -cE 'mov +%e[a-z0-9]+,0x')
+    if [ "$stores" -eq 1 ]; then
+        pass "F-039 the head is published once, after the bytes are in"
+    else
+        fail "F-039 the head is written $stores times"
+    fi
+
+    # a null message is a no-op, not a fault: the kernel calls this from paths that
+    # are already in trouble
+    if printf '%s' "$dis" | grep -qE 'test +%rdi,%rdi'; then
+        pass "F-039 a null message is tested before the first byte"
+    else
+        fail "F-039 no null guard"
+    fi
+
+    local demo=build/log_demo
+    rm -rf "$demo"
+    if ! make LOG_DEMO=1 BUILD="$demo" iso > "$BUILD/f039_build.log" 2>&1; then
+        fail "F-039 demo image did not build, see $BUILD/f039_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f039.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 256M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f039.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-039 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    # the first dump: exactly the two lines that were pushed, in order, and nothing
+    # else -- the ring had room, so nothing may be lost and nothing invented
+    local dump1
+    dump1=$(awk '/^== dump1 ==$/ { f = 1; next } /^== end1 ==$/ { f = 0 } f' "$ser")
+    if [ "$dump1" = "first line
+second line" ]; then
+        pass "F-039 the two pushed lines come back in order"
+    else
+        fail "F-039 first dump: $(printf '%s' "$dump1" | tr '\n' '|')"
+    fi
+
+    local head1 wrote1 wrote2 head2
+    head1=$(awk '$1 == "head1" { print $2 }' "$ser")
+    wrote1=$(awk '$1 == "wrote1" { print $2 }' "$ser")
+    wrote2=$(awk '$1 == "wrote2" { print $2 }' "$ser")
+    head2=$(awk '$1 == "head2" { print $2 }' "$ser")
+
+    # the return value is the number of bytes written, and the head counts bytes
+    if [ "$wrote1" = "$head1" ] && [ "$(printf '%d' "$wrote1")" -eq 25 ]; then
+        pass "F-039 the count returned is the count of bytes stored"
+    else
+        fail "F-039 head ${head1:-nothing} against written ${wrote1:-nothing}"
+    fi
+
+    # one ring's worth: the oldest bytes have to be gone, not the newest refused
+    if [ -n "$wrote2" ] && [ "$(printf '%d' "$wrote2")" -eq 65536 ]; then
+        pass "F-039 a full ring is written in one call"
+    else
+        fail "F-039 the filler wrote ${wrote2:-nothing} bytes"
+    fi
+
+    if [ -n "$head2" ] && [ "$(printf '%d' "$head2")" -eq "$(( $(printf '%d' "$head1") + 65536 ))" ]; then
+        pass "F-039 the head keeps counting past the ring size"
+    else
+        fail "F-039 head ${head2:-nothing} after the filler"
+    fi
+
+    # the second dump: one line, 65536 bytes of W and not one byte of what was there
+    # before. This is the overwrite, seen from the reader's side.
+    local dump2 len
+    dump2=$(awk '/^== dump2 ==$/ { f = 1; next } /^== end2 ==$/ { f = 0 } f' "$ser")
+    len=$(printf '%s' "$dump2" | awk 'END { print length($0) }')
+
+    if [ "$len" -eq 65536 ] && printf '%s' "$dump2" | grep -qE '^W+$'; then
+        pass "F-039 the dump holds the whole ring, all of it the newest bytes"
+    else
+        fail "F-039 second dump is $len bytes"
+    fi
+
+    if [ "$(grep -c 'first line' "$ser")" -eq 1 ]; then
+        pass "F-039 the oldest line survives only where it was first printed"
+    else
+        fail "F-039 the oldest line appears $(grep -c 'first line' "$ser") times"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-039 the demo faulted"
+    else
+        pass "F-039 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -4742,7 +4863,8 @@ case "${1:-all}" in
     F-036|f036) unit_f036 ;;
     F-037|f037) unit_f037 ;;
     F-038|f038) unit_f038 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038 ;;
+    F-039|f039) unit_f039 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

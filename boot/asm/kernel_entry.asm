@@ -134,6 +134,9 @@ extern demo_fatal_run
 %ifdef FATAL_NULL_DEMO
 extern demo_fatal_run
 %endif
+%ifdef LOG_DEMO
+extern demo_log_run
+%endif
 
 section .text
 kernel_entry:
@@ -337,6 +340,10 @@ kernel_entry:
 %ifdef FATAL_NULL_DEMO
     ; test build only: the same call with a null message
     call demo_fatal_run
+%endif
+%ifdef LOG_DEMO
+    ; test build only: fill the trace ring and dump it
+    call demo_log_run
 %endif
 
     mov rdi, rbx

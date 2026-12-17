@@ -102,6 +102,39 @@ static void panic_line(const char *name, uint64_t value)
     serial_write("\r\n");
 }
 
+/* F-039.
+ *
+ * The ring is the only record a dying kernel leaves behind that survives a screen
+ * that scrolled away, and it is written from the same paths that cannot afford a
+ * lock: an assertion inside a driver, a panic in an interrupt handler. So it is
+ * bytes, the index is a mask, and the head is the count of bytes ever written.
+ *
+ * The order of the two stores is the whole correctness argument. Bytes first, head
+ * after: a reader that snapshots head and then copies backwards can only ever see
+ * bytes that were already written. Publishing the head first would let a dump
+ * promise a message whose last bytes are still in flight.
+ *
+ * `head` is read once and kept in a register across the loop; g_log_head stays
+ * volatile for the reader, not for this writer, which is the only one. */
+uint32_t log_push(const char *msg)
+{
+    if (msg == 0) {
+        return 0;
+    }
+
+    uint32_t head = g_log_head;
+    uint32_t start = head;
+    uint32_t mask = LOG_RING_SIZE - 1;
+
+    for (; *msg != '\0'; ++msg) {
+        g_log_ring[head & mask] = *msg;
+        ++head;
+    }
+
+    g_log_head = head;
+    return head - start;
+}
+
 /* F-038.
  *
  * The order is the contract's, and each step is there because of what would happen
