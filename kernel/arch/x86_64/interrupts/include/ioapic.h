@@ -20,6 +20,8 @@
 
 #include <stdint.h>
 
+#include "types.h"
+
 /* the two registers, as bytes from the window base */
 #define IOAPIC_IOREGSEL  0x00U
 #define IOAPIC_IOWIN     0x10U
@@ -41,7 +43,8 @@
 #define IOAPIC_REDIR_MASKED       (1U << 16)
 #define IOAPIC_REDIR_TRIGGER_LEVEL (1U << 15)
 #define IOAPIC_REDIR_POLARITY_LOW  (1U << 13)
-#define IOAPIC_REDIR_DELIVERY_MASK (7U << 8)
+#define IOAPIC_REDIR_DELIVERY_MASK       (7U << 8)
+#define IOAPIC_REDIR_DELIVERY_MASK_FIXED (0U << 8)
 
 /* VER bits 23:16: the index of the last entry, so the count is this plus one */
 #define IOAPIC_VER_MAX_REDIR_SHIFT 16U
@@ -81,5 +84,36 @@ uint32_t ioapic_base(void);
 uint32_t ioapic_gsi_base(void);
 uint32_t ioapic_entries(void);
 uint32_t ioapic_id(void);
+
+/* An override from the bus's own interrupt number to a GSI, as the MADT states it.
+ * Only the fields routing needs: the flags carry polarity in bits 1:0 and trigger
+ * mode in bits 3:2, with 0 meaning "whatever the bus does by default", which for
+ * ISA is active high and edge.
+ *
+ * F-036 and F-037 will fill these from the ACPI tables. Until then the table is
+ * empty and an IRQ maps to the GSI of the same number, which is the identity
+ * mapping the specification says a machine without an override has. */
+#define IOAPIC_ISO_MAX 16
+
+void ioapic_add_iso(uint8_t bus, uint8_t source, uint32_t gsi, uint16_t flags);
+
+/* Routes an interrupt to a vector on a CPU: resolves the IRQ to a GSI through the
+ * overrides, writes the destination and the vector into that entry, and clears the
+ * mask last.
+ *
+ * The order is the point. An entry that names a vector while unmasked is a pin that
+ * can deliver into a handler that is not installed yet, and a pin is asserted by
+ * hardware the kernel does not control. So the entry is written masked with its
+ * vector and polarity, then its destination, and only then is the mask cleared --
+ * three writes, and the last one is the one that arms it.
+ *
+ * The GSI must fall inside this unit's range: an entry index past the count the
+ * unit reported is outside the chip, so it is refused by an assertion rather than
+ * written and lost. */
+void ioapic_route(uint8_t irq, uint8_t vec, cpu_id_t target);
+
+/* The GSI an IRQ resolves to, overrides applied. Exposed because the driver that
+ * asks for a route usually wants to know which line it is talking about. */
+uint32_t ioapic_gsi_of(uint8_t irq);
 
 #endif /* GEOS_X86_64_IOAPIC_H */

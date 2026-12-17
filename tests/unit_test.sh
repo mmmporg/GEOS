@@ -4107,6 +4107,129 @@ unit_f034() {
     fi
 }
 
+unit_f035() {
+    require_tools
+
+    local name
+    for name in ioapic_route ioapic_add_iso ioapic_gsi_of; do
+        if [ -z "$(readelf -sW "$ELF" | awk -v n="$name" '$5 == "GLOBAL" && $8 == n { print $2; exit }')" ]; then
+            fail "F-035 $name is not a published symbol"
+            return
+        fi
+    done
+    pass "F-035 route, override and resolution are published"
+
+    local dis
+    dis=$(objdump -d --disassemble=ioapic_route "$ELF" 2>/dev/null)
+
+    # the mask is folded into exactly one of the three writes: the entry is armed by
+    # the last one, and a second masked write would leave it silent
+    local masked stores
+    masked=$(printf '%s' "$dis" | grep -cE 'or +\$0x10000,%e')
+    stores=$(printf '%s' "$dis" | grep -cE 'mov +%e[a-z0-9]+,0x10\(%r')
+    if [ "$masked" -eq 1 ] && [ "$stores" -eq 3 ]; then
+        pass "F-035 the entry is written three times, masked only the first"
+    else
+        fail "F-035 masked writes $masked, window stores $stores"
+    fi
+
+    # the masked write comes first, so the vector and the destination are in the
+    # entry before the pin is allowed to deliver
+    local mo so
+    mo=$(printf '%s' "$dis" | grep -nE 'or +\$0x10000,%e' | cut -d: -f1 | head -1)
+    so=$(printf '%s' "$dis" | grep -nE 'mov +%e[a-z0-9]+,0x10\(%r' | cut -d: -f1 | head -1)
+    if [ -n "$mo" ] && [ -n "$so" ] && [ "$mo" -lt "$so" ]; then
+        pass "F-035 the mask is set before anything reaches the entry"
+    else
+        fail "F-035 the mask is not applied before the first write"
+    fi
+
+    # the overrides are consulted, not assumed: the table is read on the way in
+    if printf '%s' "$dis" | grep -q 'g_iso_count'; then
+        pass "F-035 the route consults the override table"
+    else
+        fail "F-035 the route ignores the overrides"
+    fi
+
+    # both bounds are checked: the target index and the entry index
+    if [ "$(printf '%s' "$dis" | grep -c '<geos_assert_fail>')" -ge 2 ]; then
+        pass "F-035 a target or a GSI outside the unit is refused"
+    else
+        fail "F-035 the bounds are not both asserted"
+    fi
+
+    local demo=build/route_demo
+    rm -rf "$demo"
+    if ! make ROUTE_DEMO=1 BUILD="$demo" iso > "$BUILD/f035_build.log" 2>&1; then
+        fail "F-035 demo image did not build, see $BUILD/f035_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f035.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f035.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-035 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local e4_before gsi3 e3 e11 e4_low e4_high vec count
+    e4_before=$(awk '$1 == "e4_before" { print $2 }' "$ser")
+    gsi3=$(awk '$1 == "gsi3" { print $2 }' "$ser")
+    e3=$(awk '$1 == "e3" { print $2 }' "$ser")
+    e11=$(awk '$1 == "e11" { print $2 }' "$ser")
+    e4_low=$(awk '$1 == "e4_low" { print $2 }' "$ser")
+    e4_high=$(awk '$1 == "e4_high" { print $2 }' "$ser")
+    vec=$(awk '$1 == "vec" { print $2 }' "$ser")
+    count=$(awk '$1 == "count" { print $2 }' "$ser")
+
+    if [ "$e4_before" = "0x10000" ]; then
+        pass "F-035 the line starts masked, so the route is what arms it"
+    else
+        fail "F-035 entry 4 reads ${e4_before:-nothing} before the route"
+    fi
+
+    # IRQ 3 told it is GSI 11: the override is applied, and the entry that changes
+    # is 11 while 3 stays silent
+    if [ "$gsi3" = "0xb" ]; then
+        pass "F-035 an override moves the IRQ to the GSI it names"
+    else
+        fail "F-035 IRQ 3 resolves to ${gsi3:-nothing}, expected 0xb"
+    fi
+
+    if [ "$e3" = "0x10000" ] && [ "$e11" = "0x43" ]; then
+        pass "F-035 the route lands on the overridden entry and not on the IRQ's own"
+    else
+        fail "F-035 entry 3 reads ${e3:-none}, entry 11 reads ${e11:-none}"
+    fi
+
+    if [ "$e4_low" = "0x42" ] && [ "$e4_high" = "0x0" ]; then
+        pass "F-035 the entry carries the vector and the destination, unmasked"
+    else
+        fail "F-035 entry 4 reads ${e4_low:-none}/${e4_high:-none}"
+    fi
+
+    # the only thing that cannot be faked: an external pin asserted by the UART
+    # reaches the handler through the route
+    if [ "$vec" = "0x42" ] && [ "$count" = "0x1" ]; then
+        pass "F-035 the serial line was delivered through the route, once"
+    else
+        fail "F-035 delivery through the route: vector ${vec:-none}, count ${count:-0}"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-035 the route or the delivery faulted"
+    else
+        pass "F-035 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -4142,7 +4265,8 @@ case "${1:-all}" in
     F-032|f032) unit_f032 ;;
     F-033|f033) unit_f033 ;;
     F-034|f034) unit_f034 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034 ;;
+    F-035|f035) unit_f035 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

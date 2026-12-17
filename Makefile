@@ -84,6 +84,7 @@ ASFLAGS  += $(if $(EOI_DEMO),-DEOI_DEMO)
 ASFLAGS  += $(if $(DEADLINE_DEMO),-DDEADLINE_DEMO)
 ASFLAGS  += $(if $(IPI_DEMO),-DIPI_DEMO)
 ASFLAGS  += $(if $(IOAPIC_DEMO),-DIOAPIC_DEMO)
+ASFLAGS  += $(if $(ROUTE_DEMO),-DROUTE_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

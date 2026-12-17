@@ -119,6 +119,9 @@ extern demo_ipi_run
 %ifdef IOAPIC_DEMO
 extern demo_ioapic_run
 %endif
+%ifdef ROUTE_DEMO
+extern demo_route_run
+%endif
 
 section .text
 kernel_entry:
@@ -302,6 +305,10 @@ kernel_entry:
 %ifdef IOAPIC_DEMO
     ; test build only: bring the I/O APIC up quiet and read the state back
     call demo_ioapic_run
+%endif
+%ifdef ROUTE_DEMO
+    ; test build only: route an external line and let the UART pull it
+    call demo_route_run
 %endif
 
     mov rdi, rbx
