@@ -1460,3 +1460,49 @@ cleared IER to stop the level condition.
 The override is exercised on a line with no device behind it: IRQ 3 is declared GSI
 11, so entry 11 becomes `0x43` and entry 3 stays `0x10000`. Observed: `gsi3 0xb`,
 `e3 0x10000`, `e11 0x43`, `e4_before 0x10000`, `e4_low 0x42`, `e4_high 0x0`.
+
+## F-036 — `acpi_parse_rsdp`
+
+The first unit that reads memory the kernel did not write. Everything above it was
+the kernel configuring hardware it could name; here the firmware hands over a
+physical address and the bytes behind it are trusted or the machine configures its
+interrupts from garbage.
+
+`acpi_parse_rsdp(uint64_t rsdp_phys)` takes the address, refuses anything that is not
+`"RSD PTR "`, checks the 1.0 sum over the first twenty bytes, and then, only when
+`revision` is 2 or more, bounds the length to 36..4096 and checks the extended sum
+over the whole structure. Revision 1 has no length worth trusting and no extended
+sum, so requiring either there would reject a correct table — the two checks are
+conditional on the revision, not on hope.
+
+The root table is the XSDT when the revision is 2 or more and its address is set, the
+RSDT otherwise. The chosen table's own header is then validated too: its length must
+be one a table could have and its checksum must close. A valid pointer naming an
+invalid root table would send F-037 walking through memory, so the parser resolves
+both or returns `GEO_E_INVAL`.
+
+Nothing is published until every check has passed: the accessors (`acpi_root_table`,
+`acpi_root_entries`, `acpi_entry_size`, `acpi_revision`, `acpi_uses_xsdt`) read zero
+after a failure, because a half-validated root is worse than none.
+
+`acpi_find_rsdp` is the search, kept separate so that a caller holding the MultiBoot2
+tag can skip it: the first kilobyte of the extended BIOS data area and the last
+64 KiB below 1 MiB, on 16 byte boundaries, each candidate validated by the same
+parser.
+
+### What the demo shows
+
+On this machine the pointer is at `0xF59F0`, revision 0, root table `0xFFE22BA` with
+5 entries of 4 bytes — the RSDT path, because SeaBIOS reports ACPI 1.0.
+
+That leaves the XSDT path unexercised, so the demo builds a revision 2 pointer in its
+own memory: a 64-bit root address naming an XSDT with one entry, a 32-bit address
+pointing at nothing, and both checksums computed at run time. Observed:
+`synth_status 0x0`, `synth_revision 0x2`, `synth_xsdt 0x1`, `synth_esize 0x8`,
+`synth_entries 0x1`, `synth_root` equal to the address the test wrote — the 32-bit
+address ignored, as it must be.
+
+The checks are then broken one at a time: a flipped 1.0 checksum gives
+`0xFFFFFFFFFFFFFFFF` (`GEO_E_INVAL`), and so does a flipped extended checksum with
+the 1.0 sum left intact, which is the only way to know the second sum runs at all.
+Parsing address zero also returns `GEO_E_INVAL`, since the signature is not there.
