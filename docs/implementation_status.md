@@ -45,6 +45,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-032 | `lapic_arm_deadline` | done |
 | F-033 | `lapic_send_ipi` | done |
 | F-034 | `ioapic_init` | done |
+| F-035 | `ioapic_route` | done |
 
 ## Working environment
 
@@ -85,7 +86,15 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-035 and beyond, nothing written.
+Not yet verified: F-036 and beyond, nothing written.
+## Notes on F-035
+
+`ioapic_route` resolves the IRQ through the override table (identity plus the unit's
+base when there is none), writes the entry masked, then the destination, then the
+same low half unmasked. Verified end to end with a real external pin: the UART's
+transmit-empty condition on IRQ 4 reaches vector `0x42` exactly once. An override
+declared for IRQ 3 moves the route to entry 11 and leaves entry 3 masked.
+
 ## Notes on F-034
 
 `ioapic_init` reads the id and the entry count from the unit (24 entries here) and

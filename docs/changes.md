@@ -1425,3 +1425,38 @@ The state left behind, read back from the unit: id `0x0`, `0x18` entries, GSI ba
 the high, and a count over all 24 entries finding none unmasked. A single unmasked
 pin would be a pin that fires a vector nobody answers, and the count is the direct
 statement of that rather than a sample.
+
+## F-035 — `ioapic_route`
+
+Routing an external line is the first time an interrupt that the CPU did not raise
+itself reaches a handler: the local unit delivers what the CPU generates, this is
+what a pin does, and the entry is the only thing connecting the two.
+
+`ioapic_route(uint8_t irq, uint8_t vec, cpu_id_t target)` resolves the IRQ to a GSI,
+writes that entry, and arms it last:
+
+- the GSI comes from the override table, or, when there is no override, from the IRQ
+  plus the unit's base -- the identity mapping the specification describes;
+- polarity and trigger come from the override's flags, where `0` means the ISA
+  default: active high, edge triggered;
+- the entry is written masked with its vector, then its destination, then the same
+  low half without the mask. Three writes, and the last one is the only one that can
+  make a pin deliver.
+
+That order is not stylistic. An entry that names a vector while unmasked can deliver
+into a handler that does not exist yet, and a pin is asserted by hardware, not by the
+kernel's intentions. `ioapic_add_iso` is the door the ACPI parser will use in F-036
+and F-037; until then the table is empty and every IRQ is its own GSI, which is the
+case on this machine and the reason a missing override goes unnoticed on it.
+
+### What the demo shows
+
+The entry contents are not proof -- a masked entry and a correct unmasked one differ
+by a single bit. So the demo takes the one external source this machine has, the
+serial port's transmit-register-empty condition on ISA IRQ 4, routes it to vector
+`0x42`, enables it in the UART, and waits. Delivered once, vector `0x42`, handler
+cleared IER to stop the level condition.
+
+The override is exercised on a line with no device behind it: IRQ 3 is declared GSI
+11, so entry 11 becomes `0x43` and entry 3 stays `0x10000`. Observed: `gsi3 0xb`,
+`e3 0x10000`, `e11 0x43`, `e4_before 0x10000`, `e4_low 0x42`, `e4_high 0x0`.
