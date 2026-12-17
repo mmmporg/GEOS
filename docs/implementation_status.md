@@ -49,6 +49,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-036 | `acpi_parse_rsdp` | done |
 | F-037 | `acpi_madt_foreach` | done |
 | F-038 | `panic` | done |
+| F-039 | `log_push` | done |
 
 ## Working environment
 
@@ -89,7 +90,16 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-039 and beyond, nothing written.
+Not yet verified: F-040 and beyond, nothing written.
+## Notes on F-039
+
+`log_push` appends a message byte by byte, indexed by the head masked to 64 KiB, and
+publishes the head once after the bytes so a reader can only see what is already there.
+Two lines come back in order (head 25, same as the return value); one full ring of 65536
+bytes overwrites everything older, keeps the head counting to 65541, and the dump is
+then exactly 65536 bytes of the newest data. This is the first test of
+`serial_panic_dump` with a non-empty ring.
+
 ## Notes on F-038
 
 `panic` masks interrupts, prints the message (or `(none)`), the caller address, `rsp`

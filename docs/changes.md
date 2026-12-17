@@ -1592,3 +1592,39 @@ message`, `rip 0xffffffff801019ee` (the caller, in the kernel window), `rsp
 
 The second build passes a null pointer: `message (none)`, and the same absence of the
 line behind the call.
+
+## F-039 — `log_push`
+
+The ring has existed since the storage was declared and `serial_panic_dump` has been
+able to read it since F-018, but nothing had ever written to it: every panic dumped an
+empty ring, and that was the honest state of the tree. This unit is the writing half.
+
+`log_push(const char *msg)` appends the bytes of a message and returns how many it
+stored:
+
+- a null message writes nothing and the null is tested before the first byte, because
+  this is called from paths that are already in trouble;
+- one byte at a time, indexed by `head & (LOG_RING_SIZE - 1)`. Not a block copy: a
+  message longer than the space left is not one contiguous write, and the mask is the
+  reason the size is a power of two, asserted once in the header;
+- no lock, by contract: one writer per CPU. On one CPU that is trivially true; on many,
+  the head belongs to the writer and the ring is per CPU;
+- the head is published **once, after the bytes**. That order is the whole correctness
+  argument: a reader that snapshots the head and copies backwards can only see bytes
+  that were already written. Publishing first would let a dump promise a message whose
+  last bytes are still in flight.
+
+Old bytes are overwritten rather than the ring being shifted, and the head keeps
+counting past the ring size rather than restarting.
+
+### What the demo shows
+
+Two lines pushed, dumped: `first line` and `second line` in order, `head1 0x19` (25
+bytes) and `wrote1 0x19` — the return value is the count of bytes stored.
+
+Then exactly one ring's worth, 65536 bytes of `W`, in a single call: `wrote2 0x10000`,
+`head2 0x10019`. The dump that follows is 65536 bytes long, one single line, all of it
+the filler — and the oldest line appears exactly once in the whole capture, at the spot
+where it was first printed. That is the overwrite proved from the reader's side: what
+the ring no longer holds cannot be dumped, and what it does hold is what was written
+last.
