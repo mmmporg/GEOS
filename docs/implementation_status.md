@@ -47,6 +47,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-034 | `ioapic_init` | done |
 | F-035 | `ioapic_route` | done |
 | F-036 | `acpi_parse_rsdp` | done |
+| F-037 | `acpi_madt_foreach` | done |
 
 ## Working environment
 
@@ -87,7 +88,15 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-037 and beyond, nothing written.
+Not yet verified: F-038 and beyond, nothing written.
+## Notes on F-037
+
+`acpi_madt_foreach` locates the MADT by signature in the root table, checks its
+checksum, and walks entries from offset 44, keeping types 0, 1 and 2 and stepping over
+the rest by their own lengths. Seven callbacks on this machine (1 local, 1 I/O, 5
+overrides), against a control walk in assembly that counts 8 entries including one of
+type 4. The first override is IRQ 0 to GSI 2.
+
 ## Notes on F-036
 
 `acpi_parse_rsdp` validates the signature, the 1.0 checksum, and — only for

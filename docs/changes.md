@@ -1506,3 +1506,45 @@ The checks are then broken one at a time: a flipped 1.0 checksum gives
 `0xFFFFFFFFFFFFFFFF` (`GEO_E_INVAL`), and so does a flipped extended checksum with
 the 1.0 sum left intact, which is the only way to know the second sum runs at all.
 Parsing address zero also returns `GEO_E_INVAL`, since the signature is not there.
+
+## F-037 — `acpi_madt_foreach`
+
+F-036 produced a validated root table and the accessors to walk it. This unit is the
+walk that matters: the MADT is the only table the kernel reads entry by entry, and it
+is where the machine states three things the kernel needs — how many local units it
+has, where the I/O unit sits, and which ISA lines are not their own GSI. Until now
+F-035 applied an override table that nothing filled.
+
+`acpi_madt_foreach(acpi_entry_cb_t cb, void *user)` finds the table by signature in
+the root table (the XSDT carries eight-byte addresses, the RSDT four, and the width is
+read from what F-036 resolved rather than assumed), validates its checksum, and then
+walks entries from offset 44:
+
+- three types are kept — 0 local unit, 1 I/O unit, 2 override — and everything else is
+  stepped over by its own length, never by its contents;
+- every entry carries its length, so a zero length or one that would step past the
+  table ends the walk. Guessing there would be reading memory the table does not own;
+- the callback receives a pointer into the direct map, valid for the call only, and is
+  never called for a type the kernel does not keep.
+
+No MADT, no root pointer parsed, no callback: returns silently. A machine with one CPU
+and an identity IRQ map is what the kernel already assumes, so the absence is not an
+error. `acpi_madt_lapic_addr` exposes the header's local unit address for the same
+reason F-030 needs it.
+
+### What the demo shows
+
+Seven callbacks on this machine: one local unit, one I/O unit, five overrides. The
+entries carry `apic_id 0` with flags `0x1`, `ioapic_id 0` at `0xFEC00000` with GSI base
+`0x0`, and the local unit address is `0xFEE00000`, table length `0x78`.
+
+An iterator that kept every entry would produce the same seven counts only if the
+table had nothing else. It does: the demo therefore walks the same table a second time,
+here in assembly, with no filter, and counts every entry by type. Observed: 8 entries
+total, 1 of type 0, 1 of type 1, 5 of type 2, and one of type 4 — the NMI source —
+which the kernel never sees. The control's per-type counts equal the callback counts
+exactly, which is what proves the offsets and lengths the iterator used are the
+table's, and the difference of one is what proves the filter runs.
+
+The first override reads bus 0, source 0, GSI 2: IRQ 0 is not its own GSI on this
+machine. That is the entry F-035 has been waiting for.
