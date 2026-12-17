@@ -1548,3 +1548,47 @@ table's, and the difference of one is what proves the filter runs.
 
 The first override reads bus 0, source 0, GSI 2: IRQ 0 is not its own GSI on this
 machine. That is the entry F-035 has been waiting for.
+
+## F-038 — `panic`
+
+The end of the line. Every unit so far could report a failure by returning a status;
+this one is what happens when returning is not possible or not useful, and its contract
+is one word long: it does not come back.
+
+`panic(const char *msg)` in `kernel_main.c`, declared `noreturn` in the header as well
+as the definition, does five things in the order the reference sheet fixes:
+
+- `cli` first. A handler taken here would run on a kernel whose invariants are already
+  gone, and might never return to the print that explains why;
+- the message, printed as given; a null message is not an error and is reported as
+  `(none)` rather than being skipped silently;
+- three live registers — the return address (the caller, which is the site), the stack
+  pointer, and `CR3`. There is no frame: a panic is not an interrupt, so nothing saved
+  the caller's registers, and inventing a dump of values that belong to the printing
+  code would be worse than three honest ones. `CR2` is deliberately absent: it holds
+  the last page fault address and is stale for every other cause;
+- the trace ring, through `serial_panic_dump`, oldest byte first. The ring is empty
+  until F-039 writes into it, and dumping an empty ring is still the right order: the
+  call belongs here, not after the ring exists;
+- `hlt` in a loop. Not a jump to itself: the CPU sleeps between iterations, so a
+  machine left in this state draws nothing it does not need, and a stray NMI wakes it
+  into the loop rather than past it.
+
+Everything it touches is legal in a dying kernel — the polling serial writer, no
+allocation, no lock, no formatter, no call that could fault on the same cause twice.
+
+`boot_stop` and `geos_assert_fail` are left as they are: both are called on paths that
+every demo build reaches (the boot sequence stops on the first unimplemented step), so
+routing them into the panic would print the banner in every test. The wiring belongs to
+F-039, when the ring that the panic dumps actually has something in it.
+
+### What the demo shows
+
+`before_panic`, then `panic("demo panic message")`, then a line that would only print
+if the call returned. Observed on the wire: the banner once, `message demo panic
+message`, `rip 0xffffffff801019ee` (the caller, in the kernel window), `rsp
+0xffffffff80112fd0`, `cr3 0x113000`, no `after_panic`, and QEMU still running when the
+30 s timeout fires — a parked CPU looks exactly like that from outside.
+
+The second build passes a null pointer: `message (none)`, and the same absence of the
+line behind the call.

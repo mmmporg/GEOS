@@ -48,6 +48,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-035 | `ioapic_route` | done |
 | F-036 | `acpi_parse_rsdp` | done |
 | F-037 | `acpi_madt_foreach` | done |
+| F-038 | `panic` | done |
 
 ## Working environment
 
@@ -88,7 +89,16 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-038 and beyond, nothing written.
+Not yet verified: F-039 and beyond, nothing written.
+## Notes on F-038
+
+`panic` masks interrupts, prints the message (or `(none)`), the caller address, `rsp`
+and `cr3`, dumps the trace ring and parks the CPU in a `hlt` loop, declared `noreturn`
+on both the header and the definition. The demo puts a line behind the call that only a
+returning panic could print: it never appears, and QEMU keeps running until the timeout
+kills it. `boot_stop` and `geos_assert_fail` stay as they were — every demo build
+reaches the first, and routing it into the panic would print the banner everywhere.
+
 ## Notes on F-037
 
 `acpi_madt_foreach` locates the MADT by signature in the root table, checks its
