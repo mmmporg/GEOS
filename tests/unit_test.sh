@@ -4557,6 +4557,152 @@ unit_f037() {
     fi
 }
 
+# F-038: nothing returns from panic, and the machine stays parked.
+unit_f038() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "panic" { print $2; exit }')" ]; then
+        fail "F-038 panic is not a published symbol"
+        return
+    fi
+    pass "F-038 panic is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=panic "$ELF" 2>/dev/null)
+
+    # a function declared noreturn that can still execute a ret is a function whose
+    # declaration is a comment; the absence of the instruction is the only proof
+    if printf '%s' "$dis" | grep -qE '\bret'; then
+        fail "F-038 panic can return"
+    else
+        pass "F-038 there is no ret anywhere in panic"
+    fi
+
+    # and the tail is a halt loop, not a jump to itself: the CPU sleeps between turns
+    if printf '%s' "$dis" | grep -qE '\bhlt'; then
+        pass "F-038 the CPU is halted, not spun"
+    else
+        fail "F-038 no hlt in panic"
+    fi
+
+    # interrupts first: a handler taken here would run on a kernel already lost
+    if printf '%s' "$dis" | grep -qE '\bcli'; then
+        pass "F-038 interrupts are masked before anything is printed"
+    else
+        fail "F-038 panic does not disable interrupts"
+    fi
+
+    # the ring is dumped, even when it is empty: F-039 is what fills it
+    if printf '%s' "$dis" | grep -q '<serial_panic_dump>'; then
+        pass "F-038 the trace ring is dumped before the CPU is parked"
+    else
+        fail "F-038 panic never calls the ring dump"
+    fi
+
+    local demo=build/fatal_demo
+    rm -rf "$demo"
+    if ! make FATAL_DEMO=1 BUILD="$demo" iso > "$BUILD/f038_build.log" 2>&1; then
+        fail "F-038 demo image did not build, see $BUILD/f038_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f038.txt"
+    rm -f "$ser"
+    timeout 30 "$QEMU" \
+        -machine q35 -m 256M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f038.log" 2>&1
+    local rc=$?
+
+    if [ ! -s "$ser" ]; then
+        fail "F-038 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    # the machine never leaves: QEMU is still running when the timeout fires, which is
+    # exactly what a parked CPU looks like from outside
+    if [ "$rc" -eq 124 ]; then
+        pass "F-038 the machine is still running when the timeout fires"
+    else
+        fail "F-038 QEMU exited by itself, status $rc"
+    fi
+
+    if [ "$(grep -c '\*\*\* GEOS PANIC \*\*\*' "$ser")" -eq 1 ]; then
+        pass "F-038 the banner appears once"
+    else
+        fail "F-038 banner count $(grep -c '\*\*\* GEOS PANIC \*\*\*' "$ser")"
+    fi
+
+    if grep -qx 'message demo panic message' "$ser"; then
+        pass "F-038 the message is printed as given"
+    else
+        fail "F-038 message line: $(grep -m1 '^message ' "$ser")"
+    fi
+
+    local rip rsp cr3
+    rip=$(awk '$1 == "rip" { print $2 }' "$ser")
+    rsp=$(awk '$1 == "rsp" { print $2 }' "$ser")
+    cr3=$(awk '$1 == "cr3" { print $2 }' "$ser")
+
+    # the caller's address, in the high window: the trace names the site
+    case "$rip" in
+        0xffffffff8*) pass "F-038 the caller address is captured in the kernel window" ;;
+        *) fail "F-038 rip reads ${rip:-nothing}" ;;
+    esac
+
+    case "$rsp" in
+        0xffffffff8*) pass "F-038 the stack pointer is captured" ;;
+        *) fail "F-038 rsp reads ${rsp:-nothing}" ;;
+    esac
+
+    if [ -n "$cr3" ] && [ "$cr3" != "0x0" ]; then
+        pass "F-038 the active page table is captured"
+    else
+        fail "F-038 cr3 reads ${cr3:-nothing}"
+    fi
+
+    # the line placed behind the call, which only a returning panic could reach
+    if grep -q 'after_panic' "$ser"; then
+        fail "F-038 the code after the call ran"
+    else
+        pass "F-038 the code after the call never ran"
+    fi
+
+    local demo2=build/fatal_null_demo
+    rm -rf "$demo2"
+    if ! make FATAL_NULL_DEMO=1 BUILD="$demo2" iso > "$BUILD/f038_null_build.log" 2>&1; then
+        fail "F-038 null demo did not build, see $BUILD/f038_null_build.log"
+        return
+    fi
+
+    local ser2="$BUILD/ser_f038_null.txt"
+    rm -f "$ser2"
+    timeout 30 "$QEMU" \
+        -machine q35 -m 256M -cdrom "$demo2/geos.iso" -boot d \
+        -display none -serial "file:$ser2" -no-reboot \
+        > "$BUILD/qemu_f038_null.log" 2>&1
+
+    if [ ! -s "$ser2" ]; then
+        fail "F-038 the null demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser2" > "$ser2.clean"
+
+    if grep -qx 'message (none)' "$ser2.clean"; then
+        pass "F-038 a null message is reported as absent, not printed"
+    else
+        fail "F-038 null message line: $(grep -m1 '^message ' "$ser2.clean")"
+    fi
+
+    if grep -q 'after_panic' "$ser2.clean"; then
+        fail "F-038 the null panic returned"
+    else
+        pass "F-038 the null panic does not return either"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -4595,7 +4741,8 @@ case "${1:-all}" in
     F-035|f035) unit_f035 ;;
     F-036|f036) unit_f036 ;;
     F-037|f037) unit_f037 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037 ;;
+    F-038|f038) unit_f038 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

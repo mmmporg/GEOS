@@ -13,6 +13,10 @@
  * are readable by the unit test, and the index moves forward unit by unit. */
 
 #include "kernel/kernel_main.h"
+
+#include <stdint.h>
+
+#include "cpu.h"
 #include "cpu_local.h"
 #include "kernel/log.h"
 #include "serial.h"
@@ -86,6 +90,64 @@ void geos_assert_fail(const char *file, uint32_t line)
 
     for (;;) {
         __asm__ volatile ("cli; hlt");
+    }
+}
+
+/* one field, one line: the trace has to survive a terminal that wraps */
+static void panic_line(const char *name, uint64_t value)
+{
+    serial_write(name);
+    serial_write(" ");
+    serial_write_hex(value);
+    serial_write("\r\n");
+}
+
+/* F-038.
+ *
+ * The order is the contract's, and each step is there because of what would happen
+ * without it: cli, because an interrupt taken here would run a handler on a kernel
+ * that is already lost and might never come back to this line; the message, because
+ * a panic nobody can attribute is a reboot nobody can fix; the trace, because the
+ * registers say where it died when the message only says why; the ring, because the
+ * last 64 KiB of trace is what led here; and hlt in a loop, because the alternative
+ * to a parked CPU is a CPU that keeps executing a kernel whose invariants are gone.
+ *
+ * The registers are read live and there is no frame: a panic is not an interrupt, so
+ * the caller's registers were not saved by anything. The one address that is worth
+ * reading is the return address, which is the caller, and that is what identifies the
+ * site. CR2 is deliberately absent: it holds the last page fault address and is stale
+ * for every other cause, and a stale number presented as evidence is worse than none.
+ *
+ * hlt in a loop rather than a bare jump: the CPU is halted between iterations, so a
+ * machine left like this draws no power it does not need, and a stray NMI wakes it
+ * into the loop instead of past it. Interrupts are off, so nothing else can.
+ */
+__attribute__((noreturn)) void panic(const char *msg)
+{
+    uint64_t rsp;
+
+    __asm__ volatile ("cli");
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+
+    serial_write("\r\n*** GEOS PANIC ***\r\n");
+
+    serial_write("message ");
+    if (msg != 0) {
+        serial_write(msg);
+    } else {
+        serial_write("(none)");
+    }
+    serial_write("\r\n");
+
+    panic_line("rip", (uint64_t)(uintptr_t)__builtin_return_address(0));
+    panic_line("rsp", rsp);
+    panic_line("cr3", read_cr3());
+
+    /* whatever the ring holds, oldest first; empty until F-039 fills it */
+    serial_panic_dump();
+
+    for (;;) {
+        __asm__ volatile ("hlt");
     }
 }
 

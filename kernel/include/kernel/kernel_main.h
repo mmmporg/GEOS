@@ -35,6 +35,20 @@ extern uint32_t kernel_boot_stopped_at;
 extern const char *kernel_boot_stopped_name;
 extern geos_status_t kernel_boot_stopped_status;
 
+/* The end of the line: nothing here returns.
+ *
+ * cli first, because a panic that gets interrupted is a panic that may never
+ * finish printing. Then the message, the few registers that are worth reading
+ * without a frame -- the caller's address, the stack pointer, the page table in
+ * use -- then the trace ring, then the CPU parked in hlt for good.
+ *
+ * `msg` may be null; that is not an error, it is a panic with nothing to add.
+ *
+ * Everything it calls has to be legal in a dying kernel, so it prints through the
+ * polling serial writer and dumps the ring as bytes: no allocation, no lock, no
+ * formatter, and no call that could fault on the same cause a second time. */
+__attribute__((noreturn)) void panic(const char *msg);
+
 /* Where an assertion fired, when one does. Written by geos_assert_fail before the
  * CPU parks, so that a test can name the exact line of the exact file rather than
  * guess from a screenshot of a frozen machine. Zero file means nothing fired. */

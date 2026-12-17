@@ -128,6 +128,12 @@ extern demo_acpi_run
 %ifdef MADT_DEMO
 extern demo_madt_run
 %endif
+%ifdef FATAL_DEMO
+extern demo_fatal_run
+%endif
+%ifdef FATAL_NULL_DEMO
+extern demo_fatal_run
+%endif
 
 section .text
 kernel_entry:
@@ -323,6 +329,14 @@ kernel_entry:
 %ifdef MADT_DEMO
     ; test build only: walk the MADT against an unfiltered control
     call demo_madt_run
+%endif
+%ifdef FATAL_DEMO
+    ; test build only: call panic and try to come back
+    call demo_fatal_run
+%endif
+%ifdef FATAL_NULL_DEMO
+    ; test build only: the same call with a null message
+    call demo_fatal_run
 %endif
 
     mov rdi, rbx
