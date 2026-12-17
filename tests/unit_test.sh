@@ -4393,6 +4393,170 @@ unit_f036() {
     fi
 }
 
+# F-037: the MADT is walked once, through the kernel, against an unfiltered control.
+unit_f037() {
+    require_tools
+
+    local name
+    for name in acpi_madt_foreach acpi_madt_lapic_addr; do
+        if [ -z "$(readelf -sW "$ELF" | awk -v n="$name" '$5 == "GLOBAL" && $8 == n { print $2; exit }')" ]; then
+            fail "F-037 $name is not a published symbol"
+            return
+        fi
+    done
+    pass "F-037 the iterator and the local unit address are published"
+
+    local dis
+    dis=$(objdump -d --disassemble=acpi_madt_foreach "$ELF" 2>/dev/null)
+
+    # the table is found by signature, not by position: the root table may list it anywhere
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0x41,%al' && \
+       printf '%s' "$dis" | grep -qE 'cmp +\$0x43,%al'; then
+        pass "F-037 the MADT is located by its signature, four bytes at a time"
+    else
+        fail "F-037 no signature comparison in the iterator"
+    fi
+
+    # the three kept types are compared against explicitly, which is the filter
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0x2' && printf '%s' "$dis" | grep -qE 'cmp +\$0x1'; then
+        pass "F-037 the kept types are compared, not assumed"
+    else
+        fail "F-037 the types are not filtered"
+    fi
+
+    # an entry longer than what is left of the table ends the walk
+    if printf '%s' "$dis" | grep -qE 'sub +%e|sub +%r'; then
+        pass "F-037 the remaining length bounds each entry"
+    else
+        fail "F-037 the entry length is unguarded"
+    fi
+
+    local demo=build/madt_demo
+    rm -rf "$demo"
+    if ! make MADT_DEMO=1 BUILD="$demo" iso > "$BUILD/f037_build.log" 2>&1; then
+        fail "F-037 demo image did not build, see $BUILD/f037_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f037.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f037.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-037 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local cb c0 c1 c2 raw raw0 raw1 raw2 other other_type
+    cb=$(awk '$1 == "callbacks" { print $2 }' "$ser")
+    c0=$(awk '$1 == "c0" { print $2 }' "$ser")
+    c1=$(awk '$1 == "c1" { print $2 }' "$ser")
+    c2=$(awk '$1 == "c2" { print $2 }' "$ser")
+    raw=$(awk '$1 == "raw" { print $2 }' "$ser")
+    raw0=$(awk '$1 == "raw0" { print $2 }' "$ser")
+    raw1=$(awk '$1 == "raw1" { print $2 }' "$ser")
+    raw2=$(awk '$1 == "raw2" { print $2 }' "$ser")
+    other=$(awk '$1 == "raw_other" { print $2 }' "$ser")
+    other_type=$(awk '$1 == "other_type" { print $2 }' "$ser")
+
+    # the local unit is named once at minimum: a machine with no CPU entry is a machine
+    # whose MADT was misread
+    if [ -n "$c0" ] && [ "$(printf '%d' "$c0")" -ge 1 ]; then
+        pass "F-037 the local unit entry is reached"
+    else
+        fail "F-037 no local unit entry, c0 ${c0:-nothing}"
+    fi
+
+    if [ "$c1" = "0x1" ]; then
+        pass "F-037 the I/O unit entry is reached once"
+    else
+        fail "F-037 c1 ${c1:-nothing}, expected 0x1"
+    fi
+
+    # the callback count is exactly what the control counted for the kept types
+    if [ -n "$raw0" ] && [ "$raw0" = "$c0" ] && [ "$raw1" = "$c1" ] && [ "$raw2" = "$c2" ]; then
+        pass "F-037 the kept types arrive in the same numbers as the control finds"
+    else
+        fail "F-037 callbacks $c0/$c1/$c2 against control $raw0/$raw1/$raw2"
+    fi
+
+    # and the ones it does not keep are visible in the control alone: the iterator
+    # must be smaller than the table, or it never filtered anything
+    if [ -n "$other" ] && [ "$(printf '%d' "$other")" -ge 1 ]; then
+        if [ -n "$other_type" ] && [ "$other_type" != "0x0" ] && \
+           [ "$other_type" != "0x1" ] && [ "$other_type" != "0x2" ]; then
+            pass "F-037 an entry of type ${other_type} is skipped by the iterator"
+        else
+            fail "F-037 the skipped type reads ${other_type:-nothing}"
+        fi
+    else
+        fail "F-037 the table carries nothing outside 0/1/2, filter untested"
+    fi
+
+    # raw = kept + skipped, and kept = callbacks: the whole table accounted for
+    if [ -n "$raw" ] && [ "$(printf '%d' "$raw")" -eq "$(( $(printf '%d' "$cb") + $(printf '%d' "$other") ))" ]; then
+        pass "F-037 the control accounts for every byte-sized entry in the table"
+    else
+        fail "F-037 raw $raw against callbacks ${cb:-nothing} plus others ${other:-nothing}"
+    fi
+
+    local io_addr io_gsi io_id lapic_addr madt_len
+    io_addr=$(awk '$1 == "ioapic_addr" { print $2 }' "$ser")
+    io_gsi=$(awk '$1 == "ioapic_gsi" { print $2 }' "$ser")
+    io_id=$(awk '$1 == "ioapic_id" { print $2 }' "$ser")
+    lapic_addr=$(awk '$1 == "madt_lapic" { print $2 }' "$ser")
+    madt_len=$(awk '$1 == "madt_len" { print $2 }' "$ser")
+
+    if [ "$io_addr" = "0xfec00000" ] && [ "$io_gsi" = "0x0" ]; then
+        pass "F-037 the I/O unit address and GSI base come out of the entry"
+    else
+        fail "F-037 window ${io_addr:-nothing}, GSI base ${io_gsi:-nothing}"
+    fi
+
+    if [ "$lapic_addr" = "0xfee00000" ]; then
+        pass "F-037 the local unit address is read from the table header"
+    else
+        fail "F-037 local unit address ${lapic_addr:-nothing}"
+    fi
+
+    if [ -n "$madt_len" ] && [ "$(printf '%d' "$madt_len")" -ge 44 ]; then
+        pass "F-037 the table length covers at least its own header"
+    else
+        fail "F-037 table length ${madt_len:-nothing}"
+    fi
+
+    # the override is the one thing F-035 has been waiting for: IRQ 0 is not GSI 0 on
+    # this machine, it is GSI 2, and the first override says so
+    local iso_src iso_gsi iso_bus iso_flags
+    iso_bus=$(awk '$1 == "iso_bus" { print $2 }' "$ser")
+    iso_src=$(awk '$1 == "iso_src" { print $2 }' "$ser")
+    iso_gsi=$(awk '$1 == "iso_gsi" { print $2 }' "$ser")
+    iso_flags=$(awk '$1 == "iso_flags" { print $2 }' "$ser")
+
+    if [ "$iso_bus" = "0x0" ] && [ "$iso_src" = "0x0" ] && [ "$iso_gsi" = "0x2" ]; then
+        pass "F-037 the first override moves IRQ 0 to GSI 2"
+    else
+        fail "F-037 first override bus ${iso_bus:-nothing} source ${iso_src:-nothing} GSI ${iso_gsi:-nothing}"
+    fi
+
+    if [ -n "$iso_flags" ]; then
+        pass "F-037 the override carries its polarity and trigger flags"
+    else
+        fail "F-037 the override flags are missing"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-037 the walk faulted"
+    else
+        pass "F-037 the whole path ran without a fault"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -4430,7 +4594,8 @@ case "${1:-all}" in
     F-034|f034) unit_f034 ;;
     F-035|f035) unit_f035 ;;
     F-036|f036) unit_f036 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036 ;;
+    F-037|f037) unit_f037 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

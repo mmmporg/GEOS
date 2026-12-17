@@ -125,6 +125,9 @@ extern demo_route_run
 %ifdef ACPI_DEMO
 extern demo_acpi_run
 %endif
+%ifdef MADT_DEMO
+extern demo_madt_run
+%endif
 
 section .text
 kernel_entry:
@@ -316,6 +319,10 @@ kernel_entry:
 %ifdef ACPI_DEMO
     ; test build only: find and validate the root pointer
     call demo_acpi_run
+%endif
+%ifdef MADT_DEMO
+    ; test build only: walk the MADT against an unfiltered control
+    call demo_madt_run
 %endif
 
     mov rdi, rbx

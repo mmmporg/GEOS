@@ -83,4 +83,80 @@ uint32_t acpi_entry_size(void);     /* 8 for the XSDT, 4 for the RSDT */
 uint8_t  acpi_revision(void);
 uint8_t  acpi_uses_xsdt(void);
 
+/* The MADT: the one table the kernel actually reads entry by entry, because it is
+ * where the machine says how many local units it has, where the I/O units are, and
+ * which ISA lines are not their own GSI. Header of 36, then the address of the local
+ * unit, then a flags word, then a run of variable-length entries. */
+typedef struct __attribute__((packed)) {
+    acpi_sdt_header_t header;
+    uint32_t lapic_addr;
+    uint32_t flags;
+    uint8_t  entries[];
+} acpi_madt_t;
+
+_Static_assert(sizeof(acpi_madt_t) == 44, "acpi_madt_t header is 44 bytes before entries");
+
+/* type 0: a local unit, which is one CPU. flags bit 0 set means it may be started. */
+typedef struct __attribute__((packed)) {
+    uint8_t  type;
+    uint8_t  length;
+    uint8_t  acpi_id;
+    uint8_t  apic_id;
+    uint32_t flags;
+} madt_lapic_t;
+
+_Static_assert(sizeof(madt_lapic_t) == 8, "madt_lapic_t is frozen at 8 bytes");
+
+/* type 1: an I/O unit. `id` is the unit's own register value, `address` its window. */
+typedef struct __attribute__((packed)) {
+    uint8_t  type;
+    uint8_t  length;
+    uint8_t  id;
+    uint8_t  reserved;
+    uint32_t address;
+    uint32_t gsi_base;
+} madt_ioapic_t;
+
+_Static_assert(sizeof(madt_ioapic_t) == 12, "madt_ioapic_t is frozen at 12 bytes");
+
+/* type 2: an override. `source` is the ISA line, `gsi` what it really is, `flags`
+ * carries polarity in bits 1:0 and trigger in bits 3:2. This is the structure F-035
+ * already knows how to apply and had no source for. */
+typedef struct __attribute__((packed)) {
+    uint8_t  type;
+    uint8_t  length;
+    uint8_t  bus;
+    uint8_t  source;
+    uint32_t gsi;
+    uint16_t flags;
+} madt_iso_t;
+
+_Static_assert(sizeof(madt_iso_t) == 10, "madt_iso_t is frozen at 10 bytes");
+
+#define ACPI_MADT_LAPIC 0U
+#define ACPI_MADT_IOAPIC 1U
+#define ACPI_MADT_ISO 2U
+
+/* Called once per entry the iterator keeps. `entry` is a pointer the kernel can
+ * dereference -- the direct map, not a bare physical address -- and it is only valid
+ * for the duration of the call. */
+typedef void (*acpi_entry_cb_t)(const void *entry, void *user);
+
+/* Walks the MADT and calls back for the entries of type 0, 1 and 2 only.
+ *
+ * The table is located by signature in the root table acpi_parse_rsdp resolved, so
+ * that call has to have succeeded. Its own checksum is checked before a single entry
+ * is read: a table that does not close is a table whose lengths cannot be trusted,
+ * and every length in it is a stride through memory. Entries of other types are
+ * skipped by their length, never by their contents, and an entry whose length would
+ * step past the table ends the walk rather than reading past it.
+ *
+ * Does nothing when no MADT is present or the root pointer was never parsed -- a
+ * machine without one is a machine with one CPU and an identity IRQ map, which is
+ * what the kernel already assumes. */
+void acpi_madt_foreach(acpi_entry_cb_t cb, void *user);
+
+/* The local unit address the MADT names, or zero. */
+uint32_t acpi_madt_lapic_addr(void);
+
 #endif /* GEOS_DRIVERS_IO_ACPI_H */

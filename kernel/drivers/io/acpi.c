@@ -38,6 +38,7 @@ static uint32_t g_acpi_entries;
 static uint32_t g_acpi_entry_size;
 static uint8_t  g_acpi_revision;
 static uint8_t  g_acpi_xsdt;
+static uint32_t g_acpi_lapic_addr;
 
 static volatile const uint8_t *acpi_bytes(uint64_t phys)
 {
@@ -173,6 +174,101 @@ geos_status_t acpi_parse_rsdp(uint64_t rsdp_phys)
     g_acpi_xsdt = (uint8_t)(entry_size == 8U);
 
     return GEO_OK;
+}
+
+/* Resolves an entry of the root table. The width is the one the root table implies:
+ * the XSDT carries 64-bit addresses, the RSDT 32-bit ones. */
+static uint64_t root_entry(uint32_t index, uint32_t width)
+{
+    uint64_t at = g_acpi_root + ACPI_SDT_MIN_LEN + (uint64_t)index * width;
+    volatile const uint8_t *p = acpi_bytes(at);
+    uint64_t value = 0;
+
+    for (uint32_t i = 0; i < width; i++) {
+        value |= (uint64_t)p[i] << (8U * i);
+    }
+    return value;
+}
+
+/* Finds a table by signature in the root table, and returns its physical address once
+ * its own header has been accepted. Zero when it is absent or does not close. */
+static uint64_t find_table(const char sig[4])
+{
+    if (g_acpi_root == 0) {
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < g_acpi_entries; i++) {
+        uint64_t phys = root_entry(i, g_acpi_entry_size);
+        if (phys == 0) {
+            continue;
+        }
+
+        volatile const uint8_t *h = acpi_bytes(phys);
+        if (h[0] != (uint8_t)sig[0] || h[1] != (uint8_t)sig[1] ||
+            h[2] != (uint8_t)sig[2] || h[3] != (uint8_t)sig[3]) {
+            continue;
+        }
+
+        uint32_t length = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
+                          ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+        if (length < ACPI_SDT_MIN_LEN || length > ACPI_SDT_MAX_LEN) {
+            return 0;
+        }
+        if (sum_bytes(phys, length) != 0U) {
+            return 0;
+        }
+        return phys;
+    }
+
+    return 0;
+}
+
+uint32_t acpi_madt_lapic_addr(void)
+{
+    return g_acpi_lapic_addr;
+}
+
+void acpi_madt_foreach(acpi_entry_cb_t cb, void *user)
+{
+    static const char madt_sig[4] = { 'A', 'P', 'I', 'C' };
+
+    g_acpi_lapic_addr = 0;
+
+    if (cb == 0) {
+        return;
+    }
+
+    uint64_t phys = find_table(madt_sig);
+    if (phys == 0) {
+        return;
+    }
+
+    volatile const uint8_t *h = acpi_bytes(phys);
+    uint32_t length = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
+                      ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+
+    g_acpi_lapic_addr = (uint32_t)h[36] | ((uint32_t)h[37] << 8) |
+                        ((uint32_t)h[38] << 16) | ((uint32_t)h[39] << 24);
+
+    uint32_t offset = sizeof(acpi_madt_t);
+    while (offset + 2U <= length) {
+        const uint8_t *e = (const uint8_t *)(uintptr_t)(DIRECT_MAP_BASE + phys + offset);
+        uint8_t type = e[0];
+        uint8_t elen = e[1];
+
+        /* every entry carries its own length, and a zero or oversized one would be a
+         * stride through memory: the walk ends here, it does not guess */
+        if (elen < 2U || (uint32_t)elen > length - offset) {
+            return;
+        }
+
+        if (type == ACPI_MADT_LAPIC || type == ACPI_MADT_IOAPIC || type == ACPI_MADT_ISO) {
+            cb(e, user);
+        }
+
+        offset += elen;
+    }
 }
 
 uint64_t acpi_find_rsdp(void)
