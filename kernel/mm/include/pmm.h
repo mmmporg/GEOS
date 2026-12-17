@@ -1,0 +1,63 @@
+/* The physical memory manager: one bitmap, one bit per 4 KiB frame.
+ *
+ * Bit set means the frame is taken. The kernel never allocates through a list of
+ * free frames, because a bitmap compresses the whole machine into a few kilobytes
+ * that fit in cache and needs no metadata beyond itself.
+ *
+ * Frame zero is never handed out: a physical address of zero is the error return of
+ * every allocator in the kernel, so it must never be a valid answer. */
+
+#ifndef GEOS_MM_PMM_H
+#define GEOS_MM_PMM_H
+
+#include <stdint.h>
+
+#include "status.h"
+#include "kernel/kernel_main.h"
+#include "multiboot2.h"
+
+/* the frame size the whole memory design assumes; 2 MiB pages are built from these */
+#define PAGE_SIZE 4096ULL
+
+/* ceiling on the address space the bitmap can describe. 4 GiB is more than the v1
+ * machine and is what the bitmap is sized for: one bit per frame is 32 KiB per GiB,
+ * so a fixed table for the worst case is cheaper than an allocator for the table */
+#define PMM_MAX_PHYS 0x100000000ULL
+#define PMM_MAX_FRAMES (PMM_MAX_PHYS / PAGE_SIZE)
+
+/* a page table entry, as the whole memory system sees it: 64 bits, bits in §3.3 */
+typedef uint64_t page_entry_t;
+
+/* Unique state of the PMM. Every access is under `lock`, except during boot, when
+ * there is one thread and it is this one. */
+typedef struct {
+    uint64_t *bitmap;       /* one bit per frame, set means taken */
+    uint64_t frame_count;   /* frames the bitmap describes */
+    uint64_t free_count;    /* clear bits, and the number the tests check */
+    uint32_t lock;          /* taken by the allocator, never by boot */
+    uint64_t first_usable;  /* lowest frame of available memory */
+    uint64_t last_usable;   /* one past the highest frame of available memory */
+} pmm_state_t;
+
+extern pmm_state_t g_pmm;
+
+/* F-040.
+ *
+ * Builds the bitmap from the memory map: everything is taken, then the type 1
+ * ranges are released. That direction matters -- a frame the map forgets to mention
+ * stays reserved, and forgetting to reserve memory you promised to hand out is the
+ * only failure mode of a PMM that cannot be recovered from.
+ *
+ * Then the image itself and every module are reserved, and the information block,
+ * because those bytes are inside a type 1 range and are certainly not free.
+ *
+ * GEO_E_INVAL when the block or its map is not one this kernel can trust: no block,
+ * no memory map, a tag that runs past the end of the block, a map entry that does not
+ * fit in its own tag, no available memory at all, or more memory than the bitmap can
+ * describe.
+ *
+ * Post: frame_count and free_count exact, first_usable and last_usable the bounds of
+ * available memory, every frame outside them taken. */
+geos_status_t pmm_init(mb2_info_t *info);
+
+#endif /* GEOS_MM_PMM_H */

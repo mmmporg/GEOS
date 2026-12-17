@@ -11,6 +11,7 @@ PHDRS
 SECTIONS
 {
     . = 1M;
+    kernel_start = .;
 
     .multiboot : ALIGN(8)
     {
@@ -37,6 +38,8 @@ SECTIONS
         *(COMMON)
         *(.bss*)
     } :data
+
+    kernel_end = .;
 
     /DISCARD/ :
     {

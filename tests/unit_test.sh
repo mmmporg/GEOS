@@ -4704,6 +4704,192 @@ unit_f038() {
 }
 
 # F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f040() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "pmm_init" { print $2; exit }')" ]; then
+        fail "F-040 pmm_init is not a published symbol"
+        return
+    fi
+    pass "F-040 pmm_init is published"
+
+    # the state block the whole memory design reads is in .bss, not on the stack:
+    # a bitmap that goes away when a function returns is not a bitmap
+    if [ -n "$(readelf -sW "$ELF" | awk '$4 == "OBJECT" && $7 != "UND" && $8 == "g_pmm" { print $8; exit }')" ]; then
+        pass "F-040 g_pmm is defined in this image"
+    else
+        fail "F-040 g_pmm is not in .bss"
+    fi
+
+    local dis
+    dis=$(objdump -d --disassemble=pmm_init "$ELF" 2>/dev/null)
+
+    # everything taken first: the fill is a compare against itself, which produces
+    # all ones without an immediate, then a store loop over the whole table
+    if printf '%s' "$dis" | grep -q 'pcmpeqd' \
+       && printf '%s' "$dis" | grep -qE 'movaps +%xmm0,'; then
+        pass "F-040 the bitmap starts fully taken"
+    else
+        fail "F-040 the bitmap is not initialised to taken"
+    fi
+
+    # released only where the map says available, twice: once to size the bitmap,
+    # once to release the frames
+    local type1
+    type1=$(printf '%s' "$dis" | grep -cE 'cmp[l]? +\$0x1,')
+    if [ "$type1" -ge 2 ]; then
+        pass "F-040 only the available ranges are released"
+    else
+        fail "F-040 the map entry type is compared $type1 times"
+    fi
+
+    # a refusal is a status code and never a fault, so every one of them leaves
+    # through the same exit: no block, no map, a map entry that does not fit its tag,
+    # a size the bitmap cannot describe
+    local invals
+    invals=$(printf '%s' "$dis" | grep -cE 'mov +\$0xffffffff,%eax')
+    if [ "$invals" -ge 1 ] && [ "$invals" -le 2 ] \
+       && ! printf '%s' "$dis" | grep -qE '\bud2\b'; then
+        pass "F-040 every refusal returns GEO_E_INVAL, none of them faults"
+    else
+        fail "F-040 $invals refusal exits"
+    fi
+
+    # the allocator below the next four units is F-041 and it starts here: a frame is
+    # found with bsf, and this unit must not have one yet
+    if printf '%s' "$dis" | grep -q 'bsf'; then
+        fail "F-040 the unit already searches for free frames"
+    else
+        pass "F-040 the unit builds the bitmap and does not allocate"
+    fi
+
+    local demo=build/pmm_demo
+    rm -rf "$demo"
+    if ! make PMM_DEMO=1 BUILD="$demo" iso > "$BUILD/f040_build.log" 2>&1; then
+        fail "F-040 demo image did not build, see $BUILD/f040_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f040.txt"
+    rm -f "$ser"
+    timeout 60 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f040.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-040 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status frames free recount first last kstart kend
+    local bit_zero bit_kernel bit_mb2 bit_free bit_kend null_status bad_status info
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    frames=$(awk '$1 == "frames" { print $2 }' "$ser")
+    free=$(awk '$1 == "free" { print $2 }' "$ser")
+    recount=$(awk '$1 == "recount" { print $2 }' "$ser")
+    first=$(awk '$1 == "first" { print $2 }' "$ser")
+    last=$(awk '$1 == "last" { print $2 }' "$ser")
+    kstart=$(awk '$1 == "kstart" { print $2 }' "$ser")
+    kend=$(awk '$1 == "kend" { print $2 }' "$ser")
+    bit_zero=$(awk '$1 == "bit_zero" { print $2 }' "$ser")
+    bit_kernel=$(awk '$1 == "bit_kernel" { print $2 }' "$ser")
+    bit_mb2=$(awk '$1 == "bit_mb2" { print $2 }' "$ser")
+    bit_free=$(awk '$1 == "bit_free" { print $2 }' "$ser")
+    bit_kend=$(awk '$1 == "bit_kend" { print $2 }' "$ser")
+    null_status=$(awk '$1 == "null_status" { print $2 }' "$ser")
+    bad_status=$(awk '$1 == "bad_status" { print $2 }' "$ser")
+    info=$(awk '$1 == "info" { print $2 }' "$ser")
+
+    # the block the kernel reads is the copy in conventional memory, not the one
+    # GRUB2 left behind inside the image's own .bss
+    if [ "$info" = "0x70000" ]; then
+        pass "F-040 the information block is read from the relocated copy"
+    else
+        fail "F-040 the block is at ${info:-nothing}"
+    fi
+
+    if [ "$status" = "0x0" ]; then
+        pass "F-040 pmm_init accepts the block GRUB2 built"
+    else
+        fail "F-040 pmm_init returned ${status:-nothing}"
+    fi
+
+    if [ "$null_status" = "0xffffffffffffffff" ] && [ "$bad_status" = "0xffffffffffffffff" ]; then
+        pass "F-040 a missing block and a header of four bytes are both GEO_E_INVAL"
+    else
+        fail "F-040 refusals returned ${null_status:-nothing} and ${bad_status:-nothing}"
+    fi
+
+    # 512 MiB of q35 is described by a little over 131000 frames; the exact count is
+    # the machine's business, the relation to the free count is not
+    if [ -n "$frames" ] && [ "$(printf '%d' "$frames")" -gt 100000 ]; then
+        pass "F-040 the bitmap covers the whole machine"
+    else
+        fail "F-040 frame_count is ${frames:-nothing}"
+    fi
+
+    # free_count is the number the tests trust, so it is not the number the unit
+    # writes down: it is recomputed here from every bit of the bitmap
+    if [ -n "$free" ] && [ "$free" = "$recount" ]; then
+        pass "F-040 free_count is the exact number of clear bits"
+    else
+        fail "F-040 free ${free:-nothing} against recount ${recount:-nothing}"
+    fi
+
+    if [ -n "$free" ] && [ "$(printf '%d' "$free")" -lt "$(printf '%d' "$frames")" ]; then
+        pass "F-040 some frames are taken"
+    else
+        fail "F-040 nothing is reserved"
+    fi
+
+    # frame zero is the error return of every allocator in the kernel
+    if [ "$bit_zero" = "0x1" ]; then
+        pass "F-040 frame zero is never handed out"
+    else
+        fail "F-040 frame zero is free"
+    fi
+
+    # the image, from its first byte to the last frame of .bss
+    if [ "$bit_kernel" = "0x1" ] && [ "$bit_kend" = "0x1" ] && [ "$kstart" = "0x100000" ]; then
+        pass "F-040 the whole image is reserved, first frame to last"
+    else
+        fail "F-040 image reservation: kstart ${kstart:-nothing}, bits ${bit_kernel:-nothing}/${bit_kend:-nothing}"
+    fi
+
+    # and the block itself, which sits inside a range the map calls available
+    if [ "$bit_mb2" = "0x1" ]; then
+        pass "F-040 the information block is reserved"
+    else
+        fail "F-040 the information block is free"
+    fi
+
+    # first_usable has to be free and last_usable has to be a frame boundary at the
+    # top: the two numbers a contiguous allocation will start from in F-042
+    if [ "$bit_free" = "0x0" ] && [ "$first" = "0x1000" ]; then
+        pass "F-040 first_usable is the first free frame"
+    else
+        fail "F-040 first_usable ${first:-nothing}, bit ${bit_free:-nothing}"
+    fi
+
+    local last_room
+    last_room=$(( $(printf '%d' "$frames") * 4096 ))
+    if [ -n "$last" ] && [ "$(printf '%d' "$last")" -le "$last_room" ] \
+       && [ "$(printf '%d' "$last")" -gt "$(( last_room - 0x1000000 ))" ]; then
+        pass "F-040 last_usable is the top of available memory"
+    else
+        fail "F-040 last_usable ${last:-nothing} against $last_room"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-040 the demo faulted"
+    else
+        pass "F-040 the whole path ran without a fault"
+    fi
+}
+
 unit_f039() {
     require_tools
 
@@ -4864,7 +5050,8 @@ case "${1:-all}" in
     F-037|f037) unit_f037 ;;
     F-038|f038) unit_f038 ;;
     F-039|f039) unit_f039 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039 ;;
+    F-040|f040) unit_f040 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

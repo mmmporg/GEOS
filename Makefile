@@ -18,7 +18,7 @@ BUILD := build
 INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ikernel/arch/x86_64/syscall/include \
             -Ikernel/arch/x86_64/interrupts/include \
-            -Ikernel/sched/include -Ikernel/drivers/io/include \
+            -Ikernel/sched/include -Ikernel/mm/include -Ikernel/drivers/io/include \
             -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
@@ -90,6 +90,7 @@ ASFLAGS  += $(if $(MADT_DEMO),-DMADT_DEMO)
 ASFLAGS  += $(if $(FATAL_DEMO),-DFATAL_DEMO)
 ASFLAGS  += $(if $(FATAL_NULL_DEMO),-DFATAL_NULL_DEMO)
 ASFLAGS  += $(if $(LOG_DEMO),-DLOG_DEMO)
+ASFLAGS  += $(if $(PMM_DEMO),-DPMM_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

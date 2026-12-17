@@ -3,6 +3,16 @@
 ; information block whose physical address is in EBX.
 
 MB2_BOOT_MAGIC equ 0x36D76289
+
+; Where the information block is copied, and how much of it. GRUB2 places the block
+; after the bytes it loaded, which for this image is inside the kernel's own .bss:
+; boot_stack, the page tables of F-003 and the log ring all live there, so the block
+; is overwritten before any kernel code could read it. Copying it to conventional
+; memory, before anything writes anywhere, is what makes the pointer usable.
+; 448 KiB is free, below the EBDA and above everything the kernel owns; 8 KiB covers
+; a block with a dozen tags and two module names.
+MB2_COPY_PHYS equ 0x70000
+MB2_COPY_MAX  equ 8192
 PIC1_DATA      equ 0x21
 PIC2_DATA      equ 0xA1
 BOOT_STACK_SIZE equ 16384
@@ -52,8 +62,21 @@ _start:
     mov esp, boot_stack_top
     mov ebp, esp
 
-    ; keep the information block address in EDI for the next unit, F-003 build_page_tables
-    mov edi, ebx
+    ; The block is copied before the tables are built, because building them is the
+    ; first thing that writes over it. Only the header is trusted here: a size that
+    ; does not fit the copy window is left alone, and the unit that reads the block
+    ; rejects it with a status code instead of this entry point faulting on it.
+    mov esi, ebx
+    mov ecx, [esi]                                      ; total_size
+    cmp ecx, MB2_COPY_MAX
+    jbe .mb2_copy
+    xor ecx, ecx
+.mb2_copy:
+    mov edi, MB2_COPY_PHYS
+    shr ecx, 2                                          ; dwords, the block is 4 byte aligned
+    rep movsd
+    mov eax, [ebx]                                      ; the header, always, size or not
+    mov [MB2_COPY_PHYS], eax
 
     ; FPU and SSE must be usable before any generated code can use them, MMX and SSE
     ; instructions are legal from here and faults stay precise
@@ -61,6 +84,11 @@ _start:
 
     ; the four level tables are ready but not yet active, CR3 takes them in F-004
     call build_page_tables
+
+    ; build_page_tables walks the tables with EDI as its cursor, and EDI is what
+    ; kernel_entry expects as its argument, so it is set again from the copy rather
+    ; than carried across the call
+    mov edi, MB2_COPY_PHYS
 
     ; paging on, Long Mode armed, execution continues in 64-bit code in the
     ; higher half: enable_long_mode does not return

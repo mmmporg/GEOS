@@ -9,6 +9,8 @@
 ; one page is enough for the boot path, threads get their own stacks later
 KERNEL_STACK_SIZE equ 16384
 
+extern kernel_boot_info
+
 global kernel_entry
 global kernel_stack_bottom
 global kernel_stack_top
@@ -137,6 +139,9 @@ extern demo_fatal_run
 %ifdef LOG_DEMO
 extern demo_log_run
 %endif
+%ifdef PMM_DEMO
+extern demo_pmm_run
+%endif
 
 section .text
 kernel_entry:
@@ -146,6 +151,10 @@ kernel_entry:
     ; the block address survives the descriptor table reload, load_gdt takes its
     ; argument in RDI and only clobbers RAX apart from the segment registers
     mov rbx, rdi
+
+    ; the block address, published where the C side reads it. It is the copy in
+    ; conventional memory made by _start, not the one GRUB2 left
+    mov [rel kernel_boot_info], rdi
 
     ; the boot loader stack is abandoned for the kernel stack of the image, its
     ; alias keeps the pointer canonical, the alignment is the SysV one
@@ -344,6 +353,10 @@ kernel_entry:
 %ifdef LOG_DEMO
     ; test build only: fill the trace ring and dump it
     call demo_log_run
+%endif
+%ifdef PMM_DEMO
+    ; test build only: build the frame bitmap and read it back
+    call demo_pmm_run
 %endif
 
     mov rdi, rbx
