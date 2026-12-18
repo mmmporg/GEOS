@@ -1746,3 +1746,40 @@ Contract notes:
   between the two, and the caller would be handed a range that is not free.
 - A run that reaches `frame_count` before it is long enough is no run at all: the bits
   beyond the map were never released, so there is nothing to hand out there.
+
+## F-043 — `pmm_free_frame`
+
+Changed:
+
+- `kernel/mm/pmm.c` — `pmm_free_frame`, and the pull-back of the scan hint.
+- `kernel/mm/include/pmm.h` — the declaration, with the four promises it enforces.
+- `boot/asm/demo_free.asm` — new demo: three frames taken, the middle one returned, the
+  bit and the count read, and the returned frame asked for again.
+- `boot/asm/demo_free_bad.asm` — new demo, the failing half: the same frame returned
+  twice.
+- `Makefile` — the `FREE_DEMO` and `FREE_BAD_DEMO` build variants; `boot/asm/kernel_entry.asm`
+  — their calls.
+- `tests/unit_test.sh` — `unit_f043`, 13 checks.
+
+Contract notes:
+
+- The four refusals are assertions, not error returns: zero, an address that is not
+  frame aligned, an address past the end of the bitmap, and a frame that is not
+  currently taken. Each one is a caller breaking the contract, and a driver that frees
+  the wrong address has already lost the right to be believed about the rest of its
+  work. Silently ignoring a misaligned address would hand the machine a page it never
+  took; that is not a recoverable state.
+- The double free is the interesting one, because the bitmap cannot see it: clearing a
+  bit that is already clear looks exactly like a first free, and the only visible trace
+  would be a `free_count` that is one too high, discovered an hour later as two owners
+  of one page. So the check is the taken bit itself, read inside the lock: that is the
+  only place it cannot change between the look and the clear.
+- Alignment and range are checked before the lock, because they are properties of the
+  argument, not of the state shared between CPUs.
+- The scan hint is pulled back to the word of the returned frame when that word is
+  below it. Freeing the frame that was just taken would otherwise push the hint to the
+  end of the map, and a loop of take and free -- a page cache, a ring of buffer
+  descriptors -- would pay a full scan per free.
+- `free_count < frame_count` is asserted before the increment. Both counts are exact
+  throughout `pmm_init`, so a free that would make everything free means the frame was
+  not really taken, and the two counters are about to disagree with the map.

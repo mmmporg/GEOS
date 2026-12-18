@@ -53,6 +53,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-040 | `pmm_init` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-040` | green |
 | F-041 | `pmm_alloc_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-041` | green |
 | F-042 | `pmm_alloc_contiguous` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-042` | green |
+| F-043 | `pmm_free_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-043` | green |
 
 ## Working environment
 
@@ -93,7 +94,27 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-043 and beyond, nothing written.
+Not yet verified: F-044 and beyond, nothing written.
+
+## Notes on F-043
+
+`pmm_free_frame` clears the bit, increments `free_count` and pulls the scan hint back
+when the freed frame sits below it, all under the state lock. On this machine three
+frames come out at `0x1000`, `0x2000` and `0x3000`; freeing the middle one clears its
+bit and costs exactly one frame in the count (131096 to 131095), and the very next
+allocation answers `0x2000` again. Returning all three restores the count to 131098 and
+the lowest free frame to `0x1000`. Returning the same frame twice stops the machine
+after printing the marker before the second call and never prints the one after it.
+
+Four refusals, each an `assert` site in the disassembly: a null address, an address with
+the low twelve bits set, an address past `frame_count`, and a frame whose bit says it is
+already free. The first two are checked before the lock -- they are properties of the
+argument -- and the last two inside it, where the bit cannot change between the test and
+the clear.
+
+The hint is pulled back rather than left where the allocation put it: a driver that
+frees the frame it just took would otherwise move the hint forward once per free and
+turn a take-and-free loop into a full scan per iteration.
 
 ## Notes on F-042
 
