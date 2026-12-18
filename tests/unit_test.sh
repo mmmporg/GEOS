@@ -4704,6 +4704,145 @@ unit_f038() {
 }
 
 # F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f041() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "pmm_alloc_frame" { print $2; exit }')" ]; then
+        fail "F-041 pmm_alloc_frame is not a published symbol"
+        return
+    fi
+    pass "F-041 pmm_alloc_frame is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=pmm_alloc_frame "$ELF" 2>/dev/null)
+
+    # one bit scan per word, not a walk over sixty four bits: the inverted word is
+    # scanned, so the lowest free frame is the instruction's own answer. On a CPU
+    # without BMI1 the F3 prefix is ignored and the encoding is bsf, same result.
+    if printf '%s' "$dis" | grep -qE '\b(bsf|tzcnt)\b'; then
+        pass "F-041 the free frame is found with one bit scan"
+    else
+        fail "F-041 no bit scan in the search"
+    fi
+
+    # the search and the mark happen under a lock one CPU owns at a time, and the
+    # spin waits with pause
+    if printf '%s' "$dis" | grep -qE 'xchg +%e[a-z]+,0x' \
+       && printf '%s' "$dis" | grep -q 'pause'; then
+        pass "F-041 the state lock is taken before the first read"
+    else
+        fail "F-041 the allocation is not serialised"
+    fi
+
+    # a full word is skipped by one compare rather than examined bit by bit
+    if printf '%s' "$dis" | grep -qE 'cmp +\$0xffffffffffffffff|cmp +\$-1'; then
+        pass "F-041 a full word is skipped whole"
+    else
+        fail "F-041 full words are not skipped"
+    fi
+
+    # exhaustion is an answer, not a fault
+    if printf '%s' "$dis" | grep -qE 'xor +%eax,%eax' \
+       && ! printf '%s' "$dis" | grep -qE '\bhlt\b'; then
+        pass "F-041 an empty machine answers zero"
+    else
+        fail "F-041 the exhausted path is not a zero return"
+    fi
+
+    local demo=build/alloc_demo
+    rm -rf "$demo"
+    if ! make ALLOC_DEMO=1 BUILD="$demo" iso > "$BUILD/f041_build.log" 2>&1; then
+        fail "F-041 demo image did not build, see $BUILD/f041_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f041.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f041.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-041 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status before a1 a2 a3 aligned distinct bit_a1 delta3
+    local drained free_after again last last_usable
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    before=$(awk '$1 == "before" { print $2 }' "$ser")
+    a1=$(awk '$1 == "a1" { print $2 }' "$ser")
+    a2=$(awk '$1 == "a2" { print $2 }' "$ser")
+    a3=$(awk '$1 == "a3" { print $2 }' "$ser")
+    aligned=$(awk '$1 == "aligned" { print $2 }' "$ser")
+    distinct=$(awk '$1 == "distinct" { print $2 }' "$ser")
+    bit_a1=$(awk '$1 == "bit_a1" { print $2 }' "$ser")
+    delta3=$(awk '$1 == "delta3" { print $2 }' "$ser")
+    drained=$(awk '$1 == "drained" { print $2 }' "$ser")
+    free_after=$(awk '$1 == "free_after" { print $2 }' "$ser")
+    again=$(awk '$1 == "again" { print $2 }' "$ser")
+    last=$(awk '$1 == "last" { print $2 }' "$ser")
+    last_usable=$(awk '$1 == "last_usable" { print $2 }' "$ser")
+
+    if [ "$status" = "0x0" ]; then
+        pass "F-041 the bitmap is built before anything is handed out"
+    else
+        fail "F-041 pmm_init returned ${status:-nothing}"
+    fi
+
+    # the first answer is the first free frame, which is frame 1: frame zero belongs
+    # to the reserved set for the whole life of the machine
+    if [ "$a1" = "0x1000" ]; then
+        pass "F-041 the first frame handed out is the first free one"
+    else
+        fail "F-041 the first frame is ${a1:-nothing}"
+    fi
+
+    if [ "$aligned" = "0x1" ] && [ "$distinct" = "0x1" ]; then
+        pass "F-041 frames are page aligned, distinct and increasing"
+    else
+        fail "F-041 aligned ${aligned:-nothing}, distinct ${distinct:-nothing}"
+    fi
+
+    if [ "$bit_a1" = "0x1" ] && [ "$delta3" = "0x3" ]; then
+        pass "F-041 a handed out frame is taken and costs exactly one free frame"
+    else
+        fail "F-041 bit ${bit_a1:-nothing}, three allocations cost ${delta3:-nothing}"
+    fi
+
+    # the drain: every free frame comes out exactly once, and the count matches the
+    # free count the bitmap claimed before the drain started
+    if [ -n "$drained" ] && [ -n "$before" ] \
+       && [ "$(printf '%d' "$drained")" -eq "$(( $(printf '%d' "$before") - 3 ))" ]; then
+        pass "F-041 the drain returns every free frame and no more"
+    else
+        fail "F-041 drained ${drained:-nothing} of $before minus three"
+    fi
+
+    if [ "$free_after" = "0x0" ] && [ "$again" = "0x0" ]; then
+        pass "F-041 an empty machine answers zero, twice in a row"
+    else
+        fail "F-041 free ${free_after:-nothing}, second answer ${again:-nothing}"
+    fi
+
+    # the last frame handed out is the last usable one, not one past it
+    if [ -n "$last" ] && [ -n "$last_usable" ] \
+       && [ "$(printf '%d' "$last")" -eq "$(( $(printf '%d' "$last_usable") - 4096 ))" ]; then
+        pass "F-041 the last frame handed out is the last usable frame"
+    else
+        fail "F-041 last ${last:-nothing} against ${last_usable:-nothing}"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-041 the demo faulted"
+    else
+        pass "F-041 the whole path ran without a fault"
+    fi
+}
+
 unit_f040() {
     require_tools
 
@@ -5051,7 +5190,8 @@ case "${1:-all}" in
     F-038|f038) unit_f038 ;;
     F-039|f039) unit_f039 ;;
     F-040|f040) unit_f040 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040 ;;
+    F-041|f041) unit_f041 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

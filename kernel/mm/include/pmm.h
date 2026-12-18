@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "status.h"
+#include "types.h"
 #include "kernel/kernel_main.h"
 #include "multiboot2.h"
 
@@ -59,5 +60,15 @@ extern pmm_state_t g_pmm;
  * Post: frame_count and free_count exact, first_usable and last_usable the bounds of
  * available memory, every frame outside them taken. */
 geos_status_t pmm_init(mb2_info_t *info);
+
+/* F-041.
+ *
+ * The first free frame, as a physical address, or 0 when the machine has none left.
+ * Zero is never a frame: it is the error return of every allocator in the kernel, and
+ * pmm_init keeps frame zero taken so that no caller can ever mistake one for the other.
+ *
+ * The frame comes back taken; the caller owns it until pmm_free_frame (F-043). Safe to
+ * call from any CPU: the search and the mark happen under the state lock. */
+phys_addr_t pmm_alloc_frame(void);
 
 #endif /* GEOS_MM_PMM_H */

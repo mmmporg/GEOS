@@ -93,6 +93,31 @@ static uint64_t align_down_frame(uint64_t addr)
     return addr & ~(PAGE_SIZE - 1U);
 }
 
+/* Where the search for a free frame starts, in words. Without it every allocation
+ * would begin at word zero and walk over the words that are already full, which turns
+ * filling the machine into a quadratic walk. It only ever moves forward, and F-043
+ * pulls it back when a frame is returned.
+ *
+ * It is not part of pmm_state_t: no other unit and no test may read it, and a hint
+ * that is wrong only costs a scan, never correctness. */
+static uint64_t g_scan_word;
+
+/* The lock is a byte that one CPU owns at a time. Boot runs with interrupts off and
+ * one CPU, so pmm_init never takes it; everything from here on may run anywhere. */
+static void pmm_lock(void)
+{
+    while (__atomic_exchange_n(&g_pmm.lock, 1U, __ATOMIC_ACQUIRE) != 0U) {
+        while (__atomic_load_n(&g_pmm.lock, __ATOMIC_RELAXED) != 0U) {
+            __builtin_ia32_pause();
+        }
+    }
+}
+
+static void pmm_unlock(void)
+{
+    __atomic_store_n(&g_pmm.lock, 0U, __ATOMIC_RELEASE);
+}
+
 static uint64_t count_free_frames(void)
 {
     uint64_t free = 0;
@@ -287,5 +312,63 @@ geos_status_t pmm_init(mb2_info_t *info)
         }
     }
 
+    g_scan_word = 0;
+
     return GEO_OK;
+}
+
+/* F-041.
+ *
+ * The first free frame, found with bsf on the inverted word: bsf gives the position of
+ * the lowest set bit, so inverting the word turns "lowest free frame" into the
+ * instruction's own definition. One word is skipped whole when it is full, which is
+ * what makes the bitmap cheap: the check is one compare, not sixty four.
+ *
+ * The frame is taken before the answer is returned, under the lock, because two CPUs
+ * asking at the same time must not get the same frame.
+ *
+ * Returns 0 when there is nothing left. Zero is the answer every caller reads as "no
+ * frame", so frame zero is never in the bitmap as free -- pmm_init takes it. */
+phys_addr_t pmm_alloc_frame(void)
+{
+    phys_addr_t out = 0;
+
+    pmm_lock();
+
+    if (g_pmm.free_count != 0U) {
+        uint64_t words = (g_pmm.frame_count + 63U) / 64U;
+
+        for (uint64_t pass = 0; pass < 2U && out == 0; pass++) {
+            uint64_t w = (pass == 0U) ? g_scan_word : 0U;
+            uint64_t stop = (pass == 0U) ? words : g_scan_word;
+
+            for (; w < stop; w++) {
+                uint64_t taken = g_pmm.bitmap[w];
+
+                if (taken == ~0ULL) {
+                    continue;
+                }
+
+                uint64_t bit = (uint64_t)__builtin_ctzll(~taken);
+                uint64_t frame = w * 64U + bit;
+
+                /* the bits past frame_count were never released, so this cannot
+                 * happen; if it ever does, stop rather than hand out a frame that is
+                 * not described by the bitmap */
+                if (frame >= g_pmm.frame_count) {
+                    break;
+                }
+
+                g_pmm.bitmap[w] = taken | (1ULL << bit);
+                --g_pmm.free_count;
+                g_scan_word = w;
+                out = frame * PAGE_SIZE;
+                break;
+            }
+        }
+    }
+
+    pmm_unlock();
+
+    return out;
 }

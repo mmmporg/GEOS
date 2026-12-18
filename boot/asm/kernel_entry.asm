@@ -142,6 +142,9 @@ extern demo_log_run
 %ifdef PMM_DEMO
 extern demo_pmm_run
 %endif
+%ifdef ALLOC_DEMO
+extern demo_alloc_run
+%endif
 
 section .text
 kernel_entry:
@@ -357,6 +360,10 @@ kernel_entry:
 %ifdef PMM_DEMO
     ; test build only: build the frame bitmap and read it back
     call demo_pmm_run
+%endif
+%ifdef ALLOC_DEMO
+    ; test build only: hand out frames until the bitmap is empty
+    call demo_alloc_run
 %endif
 
     mov rdi, rbx
