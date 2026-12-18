@@ -471,3 +471,44 @@ phys_addr_t pmm_alloc_contiguous(uint32_t count)
 
     return out;
 }
+
+/* F-043.
+ *
+ * A returned frame has to pass three checks before its bit moves, and all three are
+ * assertions rather than error returns: each one means the caller broke the contract,
+ * and a driver that frees the wrong address cannot be trusted with the rest of its
+ * work either. Guessing here -- ignoring a misaligned address, or accepting a double
+ * free -- produces a machine that boots and then hands one page to two owners.
+ *
+ * The alignment and range checks run before the lock, because they are properties of
+ * the argument, not of the state; the double free check has to run inside it, because
+ * that is the only place the bit cannot change under us.
+ *
+ * The scan hint is pulled back so the next allocation of one frame finds this one
+ * immediately. Without it a program that frees the frame it just took would push the
+ * hint to the end of the bitmap and would then pay a full scan per frame. */
+void pmm_free_frame(phys_addr_t frame)
+{
+    GEOS_ASSERT(frame != 0U);
+    GEOS_ASSERT((frame & (PAGE_SIZE - 1U)) == 0U);
+
+    uint64_t index = frame / PAGE_SIZE;
+
+    GEOS_ASSERT(index < g_pmm.frame_count);
+
+    pmm_lock();
+
+    /* a frame the bitmap already describes as free was never handed out, or was handed
+     * out and already returned: either way the count would now be a lie */
+    GEOS_ASSERT(frame_is_taken(index) != 0);
+    GEOS_ASSERT(g_pmm.free_count < g_pmm.frame_count);
+
+    frame_release(index);
+    g_pmm.free_count++;
+
+    if ((index >> 6) < g_scan_word) {
+        g_scan_word = index >> 6;
+    }
+
+    pmm_unlock();
+}

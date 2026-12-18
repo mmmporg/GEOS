@@ -148,6 +148,12 @@ extern demo_alloc_run
 %ifdef CONTIG_DEMO
 extern demo_contig_run
 %endif
+%ifdef FREE_DEMO
+extern demo_free_run
+%endif
+%ifdef FREE_BAD_DEMO
+extern demo_free_bad_run
+%endif
 
 section .text
 kernel_entry:
@@ -371,6 +377,14 @@ kernel_entry:
 %ifdef CONTIG_DEMO
     ; test build only: hand out runs of frames
     call demo_contig_run
+%endif
+%ifdef FREE_DEMO
+    ; test build only: give frames back
+    call demo_free_run
+%endif
+%ifdef FREE_BAD_DEMO
+    ; test build only: free the same frame twice
+    call demo_free_bad_run
 %endif
 
     mov rdi, rbx

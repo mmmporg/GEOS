@@ -93,6 +93,8 @@ ASFLAGS  += $(if $(LOG_DEMO),-DLOG_DEMO)
 ASFLAGS  += $(if $(PMM_DEMO),-DPMM_DEMO)
 ASFLAGS  += $(if $(ALLOC_DEMO),-DALLOC_DEMO)
 ASFLAGS  += $(if $(CONTIG_DEMO),-DCONTIG_DEMO)
+ASFLAGS  += $(if $(FREE_DEMO),-DFREE_DEMO)
+ASFLAGS  += $(if $(FREE_BAD_DEMO),-DFREE_BAD_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

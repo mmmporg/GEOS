@@ -4704,6 +4704,176 @@ unit_f038() {
 }
 
 # F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f043() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "pmm_free_frame" { print $2; exit }')" ]; then
+        fail "F-043 pmm_free_frame is not a published symbol"
+        return
+    fi
+    pass "F-043 pmm_free_frame is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=pmm_free_frame "$ELF" 2>/dev/null)
+
+    # five refusals, one per broken promise: zero, misaligned, past the map, already
+    # free, and a count that would claim more free frames than exist
+    local sites
+    sites=$(printf '%s' "$dis" | grep -c 'call.*geos_assert_fail')
+    if [ "$sites" = "5" ]; then
+        pass "F-043 every broken promise trips an assertion"
+    else
+        fail "F-043 $sites assertion sites, expected 5"
+    fi
+
+    # the argument's own properties are checked before the lock is taken
+    local before_lock
+    before_lock=$(printf '%s' "$dis" | sed -n '/xchg/,$p' > /dev/null; printf '%s' "$dis" | awk '/xchg/ { exit } { print }')
+    if printf '%s' "$before_lock" | grep -qE 'test +\$0xfff' \
+       && printf '%s' "$before_lock" | grep -qE 'test +%rdi,%rdi'; then
+        pass "F-043 alignment and zero are refused before the lock"
+    else
+        fail "F-043 the argument is not checked before the lock"
+    fi
+
+    # the double free is a bit test inside the critical section: only there can the bit
+    # not change between the look and the clear
+    local after_lock
+    after_lock=$(printf '%s' "$dis" | awk 'f { print } /xchg/ { f = 1 }')
+    if printf '%s' "$after_lock" | grep -qE '\bbt +%r' \
+       && printf '%s' "$after_lock" | grep -q 'geos_assert_fail'; then
+        pass "F-043 the double free is refused inside the lock"
+    else
+        fail "F-043 the taken bit is not tested before the clear"
+    fi
+
+    # the search hint is pulled back, not pushed: a conditional store into g_scan_word
+    if printf '%s' "$dis" | grep -c 'g_scan_word' | grep -qx '2'; then
+        pass "F-043 the search hint is pulled back on a free"
+    else
+        fail "F-043 the search hint is not touched by a free"
+    fi
+
+    local demo=build/free_demo
+    rm -rf "$demo"
+    if ! make FREE_DEMO=1 BUILD="$demo" iso > "$BUILD/f043_build.log" 2>&1; then
+        fail "F-043 demo image did not build, see $BUILD/f043_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f043.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f043.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-043 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status before a b c bit_b fa_free d d_is_b fa_realloc restored e e_is_a
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    before=$(awk '$1 == "before" { print $2 }' "$ser")
+    a=$(awk '$1 == "a" { print $2 }' "$ser")
+    b=$(awk '$1 == "b" { print $2 }' "$ser")
+    c=$(awk '$1 == "c" { print $2 }' "$ser")
+    bit_b=$(awk '$1 == "bit_b" { print $2 }' "$ser")
+    fa_free=$(awk '$1 == "free_after_free" { print $2 }' "$ser")
+    d=$(awk '$1 == "d" { print $2 }' "$ser")
+    d_is_b=$(awk '$1 == "d_is_b" { print $2 }' "$ser")
+    fa_realloc=$(awk '$1 == "free_after_realloc" { print $2 }' "$ser")
+    restored=$(awk '$1 == "free_restored" { print $2 }' "$ser")
+    e=$(awk '$1 == "e" { print $2 }' "$ser")
+    e_is_a=$(awk '$1 == "e_is_a" { print $2 }' "$ser")
+
+    if [ "$status" = "0x0" ] && [ "$a" = "0x1000" ] && [ "$b" = "0x2000" ] && [ "$c" = "0x3000" ]; then
+        pass "F-043 three frames taken in order before anything is freed"
+    else
+        fail "F-043 status ${status:-nothing}, frames ${a:-nothing} ${b:-nothing} ${c:-nothing}"
+    fi
+
+    if [ "$bit_b" = "0x0" ]; then
+        pass "F-043 the returned frame is free in the bitmap"
+    else
+        fail "F-043 the bit of the returned frame is still ${bit_b:-nothing}"
+    fi
+
+    # one frame back: the count is the one before the three allocations plus one
+    if [ -n "$fa_free" ] && [ -n "$before" ] \
+       && [ "$(printf '%d' "$fa_free")" -eq "$(( $(printf '%d' "$before") - 2 ))" ]; then
+        pass "F-043 the free count goes up by exactly one"
+    else
+        fail "F-043 free count ${fa_free:-nothing} after one free, before was $before"
+    fi
+
+    # and the frame just returned is what the next allocation answers
+    if [ "$d_is_b" = "0x1" ] && [ "$d" = "$b" ]; then
+        pass "F-043 the frame that was just freed comes back first"
+    else
+        fail "F-043 the next allocation answered ${d:-nothing}, the freed frame was $b"
+    fi
+
+    # three frames are taken again, so the count is the one before every allocation
+    # minus the three that are out -- not minus two: the freed frame is out again too
+    if [ -n "$fa_realloc" ] && [ -n "$before" ] \
+       && [ "$(printf '%d' "$fa_realloc")" -eq "$(( $(printf '%d' "$before") - 3 ))" ]; then
+        pass "F-043 taking it again costs the same frame"
+    else
+        fail "F-043 free count ${fa_realloc:-nothing} after taking it back"
+    fi
+
+    # all three back: the machine is where it started, and the lowest frame is the
+    # first one again -- the hint really did come back
+    if [ "$restored" = "$before" ] && [ "$e_is_a" = "0x1" ]; then
+        pass "F-043 freeing everything restores the count and the lowest frame"
+    else
+        fail "F-043 restored ${restored:-nothing} of $before, lowest ${e:-nothing} of $a"
+    fi
+
+    if [ -z "$a" ] || [ "$(printf '%d' "$a")" -ne 4096 ]; then
+        fail "F-043 the first frame is not frame one: ${a:-nothing}"
+    fi
+
+    # the failing half: the same frame handed back twice must stop the machine, not
+    # bump the count and carry on
+    local bad=build/free_bad_demo
+    rm -rf "$bad"
+    if ! make FREE_BAD_DEMO=1 BUILD="$bad" iso > "$BUILD/f043_bad_build.log" 2>&1; then
+        fail "F-043 the double free demo did not build, see $BUILD/f043_bad_build.log"
+        return
+    fi
+
+    local ser2="$BUILD/ser_f043_bad.txt"
+    rm -f "$ser2"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d \
+        -display none -serial "file:$ser2" -no-reboot \
+        > "$BUILD/qemu_f043_bad.log" 2>&1
+
+    if [ ! -s "$ser2" ]; then
+        fail "F-043 the double free demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser2" > "$ser2.clean"
+    ser2="$ser2.clean"
+
+    if grep -qx 'first free ok' "$ser2" && grep -qx 'second free' "$ser2"; then
+        pass "F-043 the first free is accepted"
+    else
+        fail "F-043 the demo did not reach the second free"
+    fi
+
+    if grep -qx 'survived' "$ser2"; then
+        fail "F-043 the double free was accepted"
+    else
+        pass "F-043 the double free is refused and stops the machine"
+    fi
+}
+
 unit_f042() {
     require_tools
 
@@ -5328,7 +5498,8 @@ case "${1:-all}" in
     F-040|f040) unit_f040 ;;
     F-041|f041) unit_f041 ;;
     F-042|f042) unit_f042 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042 ;;
+    F-043|f043) unit_f043 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

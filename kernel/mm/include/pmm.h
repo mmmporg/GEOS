@@ -82,4 +82,16 @@ phys_addr_t pmm_alloc_frame(void);
  * the machine is simply one of those. All `count` frames come back taken. */
 phys_addr_t pmm_alloc_contiguous(uint32_t count);
 
+/* F-043.
+ *
+ * Returns `frame` to the bitmap and to the free count, and pulls the search hint back
+ * so the next allocation of one frame finds it at once.
+ *
+ * `frame` is the address pmm_alloc_frame or pmm_alloc_contiguous returned, unchanged.
+ * Anything else trips GEOS_ASSERT: zero, an address that is not frame aligned, an
+ * address past the end of the bitmap, and a frame that is not currently taken. The
+ * last one covers the double free, which a bitmap cannot otherwise distinguish from a
+ * first free -- the bits look identical and only the count would be wrong. */
+void pmm_free_frame(phys_addr_t frame);
+
 #endif /* GEOS_MM_PMM_H */
