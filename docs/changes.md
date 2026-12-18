@@ -1710,3 +1710,39 @@ Contract notes:
 - A frame index past `frame_count` ends the search rather than being returned: the bits
   beyond the map were never released, so this cannot happen, and if it ever did, the
   allocator stops instead of handing out memory no map describes.
+
+## F-042 — `pmm_alloc_contiguous`
+
+Changed:
+
+- `kernel/mm/pmm.c` — `pmm_alloc_contiguous`, and the private `find_run` that looks
+  for the run.
+- `kernel/mm/include/pmm.h` — the declaration, with the two facts a device driver must
+  know: the frames come back taken, and `0` means no run that long exists.
+- `boot/asm/demo_contig.asm` — new demo: a four frame ring and a five hundred and
+  twelve frame descriptor list, both verified at their ends and against the free count.
+- `Makefile` — the `CONTIG_DEMO` build variant; `boot/asm/kernel_entry.asm` — its call.
+- `tests/unit_test.sh` — `unit_f042`, 12 checks.
+
+Contract notes:
+
+- Lowest fit, not first fit from a hint: the first run long enough to satisfy the
+  request, scanning from frame 1 upward. A device gets one address and a length; the
+  only property the caller can check is that nothing inside the range is in use
+  elsewhere, so the answer must be the same on every boot and every call order. A
+  hint-driven search would be faster and non-deterministic, which is the wrong trade
+  here — and the whole-word fast path already keeps large requests cheap.
+- A zero sized request is `0` and is answered before the lock: no scan, no state, no
+  lock traffic from a caller that asked for nothing.
+- A request larger than `free_count` is refused by one compare, before the bitmap is
+  read: it cannot be satisfied, and refusing it up front means it never walks the map
+  to discover that.
+- Whole words: a word with all sixty four frames free advances the run by the lesser
+  of the word's remaining room and the frames still needed, in one compare. Without
+  it, a two megabyte request would test a thousand and twenty four bits one at a time
+  per word instead of stepping over them.
+- The frames are marked inside the same critical section as the search. The search and
+  the marking cannot be split: another CPU could take a frame in the middle of the run
+  between the two, and the caller would be handed a range that is not free.
+- A run that reaches `frame_count` before it is long enough is no run at all: the bits
+  beyond the map were never released, so there is nothing to hand out there.

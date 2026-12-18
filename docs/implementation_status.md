@@ -52,6 +52,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-039 | `log_push` | done |
 | F-040 | `pmm_init` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-040` | green |
 | F-041 | `pmm_alloc_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-041` | green |
+| F-042 | `pmm_alloc_contiguous` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-042` | green |
 
 ## Working environment
 
@@ -92,7 +93,31 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-042 and beyond, nothing written.
+Not yet verified: F-043 and beyond, nothing written.
+
+## Notes on F-042
+
+`pmm_alloc_contiguous` returns the first run of `count` free frames, starting at frame
+1, marks all of them taken in the same critical section and returns the physical
+address of the first. On this machine the four frame ring lands at `0x1000`, the five
+hundred and twelve frame list at `0x161000` — the first free frame after the image grew
+by this unit's demo — both are page aligned, they do not overlap, the first and last
+frame of each is taken afterwards, and `free_count` falls by exactly 516. A request for
+zero frames and a request for one million frames both answer `0` and leave the count
+untouched.
+
+The search is a lowest fit over the bitmap with one compare per whole free word: the
+run advances by the lesser of the word's remaining room and the frames still needed, so
+a two megabyte request steps over free words instead of testing their bits. There is no
+free list of runs on purpose — a run list has to be kept in step with the bitmap at
+every allocation and every free, and a desynchronised run list hands a device a range
+that is not free. Lowest fit is also what makes the answer reproducible: same map, same
+sequence of requests, same addresses, every boot.
+
+`find_run` is a `static` helper and is inlined into the caller, so the tests assert on
+`pmm_alloc_contiguous` only: the zero request returns before the lock, the oversized
+request is refused by one compare against the free count, and the free words are
+stepped over whole.
 
 ## Notes on F-041
 
