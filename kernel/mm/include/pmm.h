@@ -71,4 +71,15 @@ geos_status_t pmm_init(mb2_info_t *info);
  * call from any CPU: the search and the mark happen under the state lock. */
 phys_addr_t pmm_alloc_frame(void);
 
+/* F-042.
+ *
+ * `count` frames that are physically next to each other, which is what a device needs:
+ * a ring or a descriptor list is handed over as one address and one length. Lowest fit,
+ * so the same request on the same machine answers with the same address.
+ *
+ * Returns 0 for a request of zero frames and 0 when no run that long is free -- the
+ * same answer as "no frame" everywhere else in the kernel, and a request larger than
+ * the machine is simply one of those. All `count` frames come back taken. */
+phys_addr_t pmm_alloc_contiguous(uint32_t count);
+
 #endif /* GEOS_MM_PMM_H */

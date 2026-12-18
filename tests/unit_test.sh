@@ -4704,6 +4704,142 @@ unit_f038() {
 }
 
 # F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f042() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "pmm_alloc_contiguous" { print $2; exit }')" ]; then
+        fail "F-042 pmm_alloc_contiguous is not a published symbol"
+        return
+    fi
+    pass "F-042 pmm_alloc_contiguous is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=pmm_alloc_contiguous "$ELF" 2>/dev/null)
+
+    # a request for zero frames is answered before the lock is touched: no scan, no
+    # state change, and the answer is the same zero as "no run that long"
+    local head
+    head=$(printf '%s' "$dis" | sed -n '/^ /p' | head -4)
+    if printf '%s' "$head" | grep -qE 'test +%edi,%edi' \
+       && printf '%s' "$head" | grep -qE 'xor +%eax,%eax'; then
+        pass "F-042 a request for zero frames returns before the lock"
+    else
+        fail "F-042 the zero request is not short circuited"
+    fi
+
+    if printf '%s' "$dis" | grep -qE 'xchg +%e[a-z]+,0x' \
+       && printf '%s' "$dis" | grep -q 'pause'; then
+        pass "F-042 the search and the marking share the state lock"
+    else
+        fail "F-042 the contiguous search is not serialised"
+    fi
+
+    # a request bigger than the whole free count is refused by one compare, before the
+    # bitmap is read at all: no truncation, no wrap, no partial run
+    if printf '%s' "$dis" | grep -qE 'mov +0x[0-9a-f]+\(%rip\),%r8 +.*g_pmm\+0x10' \
+       && printf '%s' "$dis" | grep -qE 'cmp +%rdi,%r8'; then
+        pass "F-042 a request larger than the free count is refused up front"
+    else
+        fail "F-042 the free count is not compared against the request"
+    fi
+
+    # a whole free word advances the run in one compare instead of sixty four tests
+    if printf '%s' "$dis" | grep -qE 'mov +\('% \
+       && printf '%s' "$dis" | grep -qE 'test +%rsi,%rsi' \
+       && printf '%s' "$dis" | grep -qE 'jne '; then
+        pass "F-042 a free word advances the run whole"
+    else
+        fail "F-042 free words are walked bit by bit"
+    fi
+
+    local demo=build/contig_demo
+    rm -rf "$demo"
+    if ! make CONTIG_DEMO=1 BUILD="$demo" iso > "$BUILD/f042_build.log" 2>&1; then
+        fail "F-042 demo image did not build, see $BUILD/f042_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f042.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f042.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-042 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status before c1 c2 disjoint aligned delta none_req toobig_req free_after
+    local b_c1f b_c1l b_c2f b_c2l
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    before=$(awk '$1 == "before" { print $2 }' "$ser")
+    c1=$(awk '$1 == "c1" { print $2 }' "$ser")
+    c2=$(awk '$1 == "c2" { print $2 }' "$ser")
+    disjoint=$(awk '$1 == "disjoint" { print $2 }' "$ser")
+    aligned=$(awk '$1 == "aligned" { print $2 }' "$ser")
+    b_c1f=$(awk '$1 == "bit_c1_first" { print $2 }' "$ser")
+    b_c1l=$(awk '$1 == "bit_c1_last" { print $2 }' "$ser")
+    b_c2f=$(awk '$1 == "bit_c2_first" { print $2 }' "$ser")
+    b_c2l=$(awk '$1 == "bit_c2_last" { print $2 }' "$ser")
+    delta=$(awk '$1 == "delta" { print $2 }' "$ser")
+    none_req=$(awk '$1 == "none_req" { print $2 }' "$ser")
+    toobig_req=$(awk '$1 == "toobig_req" { print $2 }' "$ser")
+    free_after=$(awk '$1 == "free_after" { print $2 }' "$ser")
+
+    if [ "$status" = "0x0" ]; then
+        pass "F-042 the bitmap is built before anything is handed out"
+    else
+        fail "F-042 pmm_init returned ${status:-nothing}"
+    fi
+
+    # the four frame ring lands on the first free frame, which is frame 1
+    if [ "$c1" = "0x1000" ]; then
+        pass "F-042 the first run starts at the first free frame"
+    else
+        fail "F-042 the four frame run is at ${c1:-nothing}"
+    fi
+
+    if [ "$aligned" = "0x1" ] && [ "$disjoint" = "0x1" ]; then
+        pass "F-042 both runs are page aligned and do not overlap"
+    else
+        fail "F-042 aligned ${aligned:-nothing}, disjoint ${disjoint:-nothing}"
+    fi
+
+    # the ends of both runs are taken: a run whose middle was never checked would still
+    # pass this, and the free count below is what closes that gap
+    if [ "$b_c1f" = "0x1" ] && [ "$b_c1l" = "0x1" ] \
+       && [ "$b_c2f" = "0x1" ] && [ "$b_c2l" = "0x1" ]; then
+        pass "F-042 the first and last frame of every run are taken"
+    else
+        fail "F-042 run ends ${b_c1f:-nothing}${b_c1l:-nothing}${b_c2f:-nothing}${b_c2l:-nothing}"
+    fi
+
+    # four frames and five hundred and twelve: exactly what the free count lost
+    if [ -n "$delta" ] && [ "$(printf '%d' "$delta")" -eq 516 ] \
+       && [ -n "$free_after" ] && [ -n "$before" ] \
+       && [ "$(printf '%d' "$free_after")" -eq "$(( $(printf '%d' "$before") - 516 ))" ]; then
+        pass "F-042 the free count falls by exactly the frames handed out"
+    else
+        fail "F-042 delta ${delta:-nothing}, free ${free_after:-nothing} of $before"
+    fi
+
+    if [ "$none_req" = "0x0" ] && [ "$toobig_req" = "0x0" ]; then
+        pass "F-042 zero frames and more than the machine are both refused"
+    else
+        fail "F-042 empty request ${none_req:-nothing}, oversized ${toobig_req:-nothing}"
+    fi
+
+    if grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser"; then
+        fail "F-042 the demo faulted"
+    else
+        pass "F-042 the whole path ran without a fault"
+    fi
+}
+
 unit_f041() {
     require_tools
 
@@ -5191,7 +5327,8 @@ case "${1:-all}" in
     F-039|f039) unit_f039 ;;
     F-040|f040) unit_f040 ;;
     F-041|f041) unit_f041 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041 ;;
+    F-042|f042) unit_f042 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

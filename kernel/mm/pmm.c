@@ -317,6 +317,65 @@ geos_status_t pmm_init(mb2_info_t *info)
     return GEO_OK;
 }
 
+/* The lowest run of `count` free frames, or "none". Frame 0 is never in the answer,
+ * because pmm_init keeps it taken and the search starts at frame one.
+ *
+ * Lowest fit, not any fit: the same request on the same machine always returns the
+ * same address. A contiguous allocation is a queue ring or a DMA descriptor list, set
+ * up a handful of times during boot, and a deterministic address is worth more there
+ * than a search that starts wherever the last one stopped. */
+static int find_run(uint32_t count, uint64_t *start_out)
+{
+    uint64_t frames = g_pmm.frame_count;
+    uint64_t need = count;
+    uint64_t run = 0;
+    uint64_t run_start = 0;
+    uint64_t f = 1;
+
+    while (f < frames) {
+        uint64_t w = f >> 6;
+        uint64_t taken = g_pmm.bitmap[w];
+
+        /* a whole free word advances the run by the frames it still has in front of
+         * the cursor, in one comparison: without this, asking for a megabyte of queue
+         * ring would be a walk over every bit of it */
+        if (taken == 0U) {
+            uint64_t avail = 64U - (f & 63U);
+            uint64_t room = frames - f;
+
+            if (avail > room) {
+                avail = room;
+            }
+            if (run == 0U) {
+                run_start = f;
+            }
+            run += avail;
+            if (run >= need) {
+                *start_out = run_start;
+                return 1;
+            }
+            f += avail;
+            continue;
+        }
+
+        if (((taken >> (f & 63U)) & 1ULL) == 0U) {
+            if (run == 0U) {
+                run_start = f;
+            }
+            run++;
+            if (run >= need) {
+                *start_out = run_start;
+                return 1;
+            }
+        } else {
+            run = 0;
+        }
+        f++;
+    }
+
+    return 0;
+}
+
 /* F-041.
  *
  * The first free frame, found with bsf on the inverted word: bsf gives the position of
@@ -365,6 +424,46 @@ phys_addr_t pmm_alloc_frame(void)
                 out = frame * PAGE_SIZE;
                 break;
             }
+        }
+    }
+
+    pmm_unlock();
+
+    return out;
+}
+
+/* F-042.
+ *
+ * `count` frames in a row, for the rings and descriptor lists a device DMAs into: the
+ * hardware is given one address and a length, so the frames have to be neighbours, and
+ * no device can be told "these two are not adjacent, deal with it".
+ *
+ * Requests are made at boot, in the handful that the drivers need, which is why this is
+ * the simple lowest-fit search and not a first-fit list of free runs: the extra
+ * structure would have to be kept exact on every allocation and every free of F-041 and
+ * F-043, and it would buy nothing that a linear scan does not already give.
+ *
+ * A request for zero frames is answered with zero, and zero is also the answer when no
+ * run of that length exists -- including a request larger than the whole machine. */
+phys_addr_t pmm_alloc_contiguous(uint32_t count)
+{
+    phys_addr_t out = 0;
+
+    if (count == 0U) {
+        return 0;
+    }
+
+    pmm_lock();
+
+    if ((uint64_t)count <= g_pmm.free_count) {
+        uint64_t start = 0;
+
+        if (find_run(count, &start)) {
+            for (uint64_t f = start; f < start + count; f++) {
+                frame_take(f);
+            }
+            g_pmm.free_count -= count;
+            out = start * PAGE_SIZE;
         }
     }
 

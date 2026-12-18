@@ -145,6 +145,9 @@ extern demo_pmm_run
 %ifdef ALLOC_DEMO
 extern demo_alloc_run
 %endif
+%ifdef CONTIG_DEMO
+extern demo_contig_run
+%endif
 
 section .text
 kernel_entry:
@@ -364,6 +367,10 @@ kernel_entry:
 %ifdef ALLOC_DEMO
     ; test build only: hand out frames until the bitmap is empty
     call demo_alloc_run
+%endif
+%ifdef CONTIG_DEMO
+    ; test build only: hand out runs of frames
+    call demo_contig_run
 %endif
 
     mov rdi, rbx
