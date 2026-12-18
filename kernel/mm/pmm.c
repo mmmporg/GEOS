@@ -512,3 +512,39 @@ void pmm_free_frame(phys_addr_t frame)
 
     pmm_unlock();
 }
+
+/* F-044.
+ *
+ * Marks [base, base + len) taken, whole frames, and keeps `free_count` exact by
+ * decrementing only for the frames that were free before the call: reserving a range
+ * that is already reserved -- the image overlaps a memory map hole, an MMIO window
+ * overlaps another -- must not cost a frame, or the count stops describing the map.
+ *
+ * Boot only, no lock: it is what pmm_init uses to take the image and the modules, and
+ * after boot nothing reserves memory.
+ *
+ * Two clamps, both silent because both mean "nothing there to reserve": a base past the
+ * end of the bitmap, and a length that would run past it. The second is written as a
+ * subtraction, not as `base + len`, so a length that would wrap the address space
+ * reserves up to the end of the map instead of a handful of low frames. */
+void pmm_reserve(phys_addr_t base, uint64_t len)
+{
+    if (len == 0U || base >= PMM_MAX_PHYS) {
+        return;
+    }
+
+    uint64_t end = (len > (PMM_MAX_PHYS - base)) ? PMM_MAX_PHYS : base + len;
+    uint64_t first = base / PAGE_SIZE;
+    uint64_t last = (end + PAGE_SIZE - 1U) / PAGE_SIZE; /* exclusive */
+
+    if (last > g_pmm.frame_count) {
+        last = g_pmm.frame_count;
+    }
+
+    for (uint64_t f = first; f < last; f++) {
+        if (frame_is_taken(f) == 0) {
+            frame_take(f);
+            g_pmm.free_count--;
+        }
+    }
+}

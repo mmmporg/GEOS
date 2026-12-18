@@ -4704,6 +4704,143 @@ unit_f038() {
 }
 
 # F-039: the ring is written, wraps, and the dump reads exactly what survives.
+unit_f044() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "pmm_reserve" { print $2; exit }')" ]; then
+        fail "F-044 pmm_reserve is not a published symbol"
+        return
+    fi
+    pass "F-044 pmm_reserve is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=pmm_reserve "$ELF" 2>/dev/null)
+
+    # boot only: a reservation cannot race an allocation, so there is no lock at all
+    if printf '%s' "$dis" | grep -qE 'xchg +%e[a-z]+,0x'; then
+        fail "F-044 pmm_reserve takes the state lock"
+    else
+        pass "F-044 reservations happen without the lock, as boot only code should"
+    fi
+
+    # an empty range costs nothing and reads nothing
+    local head
+    head=$(printf '%s' "$dis" | sed -n '/^ /p' | head -3)
+    if printf '%s' "$head" | grep -qE 'test +%rsi,%rsi'; then
+        pass "F-044 an empty reservation returns before touching the map"
+    else
+        fail "F-044 the empty reservation is not short circuited"
+    fi
+
+    # the end of the range is base subtracted from the ceiling, not base plus len: a
+    # length that wraps the address space must clamp, not wrap into low frames
+    if printf '%s' "$dis" | grep -qE 'movabs +\$0x100000000' \
+       && printf '%s' "$dis" | grep -qE 'sub +%rdi,%rax'; then
+        pass "F-044 the end of the range cannot wrap the address space"
+    else
+        fail "F-044 the end of the range is computed by addition"
+    fi
+
+    # the count only moves for a frame that was free: test the bit, set it, decrement
+    if printf '%s' "$dis" | grep -qE '\bbt +%r' \
+       && printf '%s' "$dis" | grep -qE '\bbts +%' \
+       && printf '%s' "$dis" | grep -qE 'sub +\$0x1,%r9'; then
+        pass "F-044 only frames that were free cost a frame"
+    else
+        fail "F-044 the count moves without asking the bit first"
+    fi
+
+    # and the last frame index is clamped to frame_count
+    if printf '%s' "$dis" | grep -qE 'cmova +%rax,%rcx' \
+       && printf '%s' "$dis" | grep -q 'g_pmm+0x8'; then
+        pass "F-044 a range past the map is clamped to the map"
+    else
+        fail "F-044 the range is not clamped to frame_count"
+    fi
+
+    local demo=build/reserve_demo
+    rm -rf "$demo"
+    if ! make RESERVE_DEMO=1 BUILD="$demo" iso > "$BUILD/f044_build.log" 2>&1; then
+        fail "F-044 demo image did not build, see $BUILD/f044_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f044.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f044.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-044 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status before after3 again bf bl unaligned buf bup azero apast aclamp blu bpm sane
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    before=$(awk '$1 == "before" { print $2 }' "$ser")
+    after3=$(awk '$1 == "after3" { print $2 }' "$ser")
+    again=$(awk '$1 == "after_again" { print $2 }' "$ser")
+    bf=$(awk '$1 == "bit_first" { print $2 }' "$ser")
+    bl=$(awk '$1 == "bit_last" { print $2 }' "$ser")
+    unaligned=$(awk '$1 == "after_unaligned" { print $2 }' "$ser")
+    buf=$(awk '$1 == "bit_u_first" { print $2 }' "$ser")
+    bup=$(awk '$1 == "bit_u_past" { print $2 }' "$ser")
+    azero=$(awk '$1 == "after_zero" { print $2 }' "$ser")
+    apast=$(awk '$1 == "after_past" { print $2 }' "$ser")
+    aclamp=$(awk '$1 == "after_clamp" { print $2 }' "$ser")
+    blu=$(awk '$1 == "bit_last_usable" { print $2 }' "$ser")
+    bpm=$(awk '$1 == "bit_past_map" { print $2 }' "$ser")
+    sane=$(awk '$1 == "count_sane" { print $2 }' "$ser")
+
+    if [ "$status" = "0x0" ] && [ -n "$before" ] && [ -n "$after3" ] \
+       && [ "$(printf '%d' "$after3")" -eq "$(( $(printf '%d' "$before") - 3 ))" ]; then
+        pass "F-044 three reserved frames cost exactly three"
+    else
+        fail "F-044 before ${before:-nothing}, after ${after3:-nothing}"
+    fi
+
+    if [ "$bf" = "0x1" ] && [ "$bl" = "0x1" ]; then
+        pass "F-044 the ends of the reserved range are taken"
+    else
+        fail "F-044 range ends ${bf:-nothing} ${bl:-nothing}"
+    fi
+
+    # reserving the same range twice is a no op: the image overlaps memory map holes
+    # all the time and must not pay for it
+    if [ "$again" = "$after3" ]; then
+        pass "F-044 reserving an already reserved range costs nothing"
+    else
+        fail "F-044 the second reservation moved the count to ${again:-nothing}"
+    fi
+
+    # an unaligned window covers every frame it touches, the partial ones included
+    if [ -n "$unaligned" ] && [ "$(printf '%d' "$unaligned")" -eq "$(( $(printf '%d' "$after3") - 3 ))" ] \
+       && [ "$buf" = "0x1" ] && [ "$bup" = "0x0" ]; then
+        pass "F-044 an unaligned window takes the frames it touches and no more"
+    else
+        fail "F-044 unaligned count ${unaligned:-nothing}, bits ${buf:-nothing} ${bup:-nothing}"
+    fi
+
+    if [ "$azero" = "$unaligned" ] && [ "$apast" = "$unaligned" ]; then
+        pass "F-044 an empty range and a range past the map change nothing"
+    else
+        fail "F-044 empty ${azero:-nothing}, past the map ${apast:-nothing}, expected $unaligned"
+    fi
+
+    # a length that would run off the end of the map takes the two frames below
+    # last_usable and stops; the count never goes below zero or wraps
+    if [ -n "$aclamp" ] && [ "$(printf '%d' "$aclamp")" -eq "$(( $(printf '%d' "$apast") - 2 ))" ] \
+       && [ "$blu" = "0x1" ] && [ "$bpm" = "0x1" ] && [ "$sane" = "0x1" ]; then
+        pass "F-044 a range running past the map is clamped, not wrapped"
+    else
+        fail "F-044 clamped ${aclamp:-nothing} of $apast, bits ${blu:-nothing} ${bpm:-nothing}, sane ${sane:-nothing}"
+    fi
+}
+
 unit_f043() {
     require_tools
 
@@ -5499,7 +5636,8 @@ case "${1:-all}" in
     F-041|f041) unit_f041 ;;
     F-042|f042) unit_f042 ;;
     F-043|f043) unit_f043 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043 ;;
+    F-044|f044) unit_f044 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

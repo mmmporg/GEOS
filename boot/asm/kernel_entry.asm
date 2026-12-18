@@ -154,6 +154,9 @@ extern demo_free_run
 %ifdef FREE_BAD_DEMO
 extern demo_free_bad_run
 %endif
+%ifdef RESERVE_DEMO
+extern demo_reserve_run
+%endif
 
 section .text
 kernel_entry:
@@ -385,6 +388,10 @@ kernel_entry:
 %ifdef FREE_BAD_DEMO
     ; test build only: free the same frame twice
     call demo_free_bad_run
+%endif
+%ifdef RESERVE_DEMO
+    ; test build only: reserve ranges
+    call demo_reserve_run
 %endif
 
     mov rdi, rbx

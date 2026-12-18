@@ -94,4 +94,14 @@ phys_addr_t pmm_alloc_contiguous(uint32_t count);
  * first free -- the bits look identical and only the count would be wrong. */
 void pmm_free_frame(phys_addr_t frame);
 
+/* F-044.
+ *
+ * Takes [base, base + len) away from the allocator, partial frames included: a frame
+ * that holds one byte of an MMIO window is not a frame anyone may be handed.
+ *
+ * Boot only. `free_count` stays exact -- frames that were already taken cost nothing --
+ * so the count is still the number of frames the allocator believes it has. A range
+ * beyond the end of the bitmap reserves what overlaps it and nothing else. */
+void pmm_reserve(phys_addr_t base, uint64_t len);
+
 #endif /* GEOS_MM_PMM_H */
