@@ -51,6 +51,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-038 | `panic` | done |
 | F-039 | `log_push` | done |
 | F-040 | `pmm_init` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-040` | green |
+| F-041 | `pmm_alloc_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-041` | green |
 
 ## Working environment
 
@@ -91,7 +92,26 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-041 and beyond, nothing written.
+Not yet verified: F-042 and beyond, nothing written.
+
+## Notes on F-041
+
+`pmm_alloc_frame` finds the lowest free frame with one bit scan on the inverted word,
+marks it taken and decrements `free_count`, all under the state lock. On this machine
+the first answer is `0x1000` — frame 1, which is the first free frame F-040 left — the
+next two are `0x2000` and `0x3000`, and draining the bitmap returns 131033 frames,
+exactly the free count before the drain minus the three taken. The last frame handed
+out is `0x1ffde000`, one page below `last_usable`, and the machine then answers `0`
+twice, without a fault.
+
+The scan is `bsf` on the inverted word; the compiler emits it as `tzcnt` (BMI1), whose
+`F3` prefix is ignored by a CPU without BMI1, leaving exactly `bsf` — and the operand
+is never zero, because a full word is skipped by the compare before it.
+
+A word cursor (`g_scan_word`, private to `pmm.c`) starts the search where the last
+allocation stopped. Without it every call would begin at word zero over words already
+full, which makes filling the machine quadratic; with it the drain above is a walk over
+the bitmap, not over its square. The cursor is a hint: wrong only costs a scan.
 
 ## Notes on F-040
 

@@ -1677,3 +1677,36 @@ Contract notes:
   without them. GRUB2 put it at `0x12a000`, which is `boot_pd_kernel`; the copy at
   `0x70000` is what the kernel reads, and `pmm_init` reserves it like any other
   structure it was handed.
+
+## F-041 — `pmm_alloc_frame`
+
+Changed:
+
+- `kernel/mm/pmm.c` — `pmm_alloc_frame`, the state lock, and the word cursor.
+  `pmm_init` now resets the cursor.
+- `kernel/mm/include/pmm.h` — the declaration, with the two facts a caller must know:
+  the frame comes back taken, and `0` is never a frame.
+- `boot/asm/demo_alloc.asm` — new demo: three allocations looked at one by one, then
+  the whole bitmap drained.
+- `Makefile` — the `ALLOC_DEMO` build variant; `boot/asm/kernel_entry.asm` — its call.
+- `tests/unit_test.sh` — `unit_f041`, 13 checks.
+
+Contract notes:
+
+- One bit scan per word on the inverted bitmap: `bsf` gives the lowest set bit, so
+  inverting turns "lowest free frame" into the instruction's own definition. A word
+  that is full is skipped by a single compare, not by sixty four tests. GCC emits
+  `tzcnt`, which is `bsf` with a redundant `F3` prefix on a CPU without BMI1 — the same
+  instruction, and the operand here is never zero.
+- The search and the mark are one critical section: two CPUs asking at the same time
+  must never receive the same frame, so the lock is taken before the first bitmap read
+  and released after the bit is set and `free_count` decremented.
+- Exhaustion is `0`, the same value every caller reads as failure, and `pmm_init` keeps
+  frame zero taken for exactly that reason.
+- `g_scan_word` is where the next search starts, in words. It only moves forward (F-043
+  will pull it back) and it is deliberately not part of `pmm_state_t`: a wrong hint
+  costs a scan, never a frame. Without it, filling the machine is quadratic because
+  every call would restart at word zero over words that are already full.
+- A frame index past `frame_count` ends the search rather than being returned: the bits
+  beyond the map were never released, so this cannot happen, and if it ever did, the
+  allocator stops instead of handing out memory no map describes.
