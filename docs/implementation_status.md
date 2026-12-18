@@ -54,6 +54,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-041 | `pmm_alloc_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-041` | green |
 | F-042 | `pmm_alloc_contiguous` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-042` | green |
 | F-043 | `pmm_free_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-043` | green |
+| F-044 | `pmm_reserve` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-044` | green |
 
 ## Working environment
 
@@ -94,7 +95,26 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-044 and beyond, nothing written.
+Not yet verified: F-045 and beyond, nothing written.
+
+## Notes on F-044
+
+`pmm_reserve` takes a range away from the allocator and charges `free_count` exactly.
+On this machine the count starts at 131098; three frames at 2 MiB cost three
+(131095), the same range again costs nothing, an unaligned window at `0x300123` of
+8 KiB costs three more (131092) because it touches frames `0x300`, `0x301` and `0x302`
+and not the fourth, an empty range and a range based past 4 GiB cost nothing, and a
+1 MiB range placed just below `last_usable` is clamped to the map: it takes the two
+frames that remain below it, and the count stays below `frame_count` instead of
+wrapping.
+
+The end of the range is computed by subtraction from the map ceiling. Adding `base` and
+`len` would wrap for a large length and reserve the frames just above `base`, which is
+exactly the failure that leaves a device writing into allocator memory.
+
+No lock is taken, deliberately: row F-044 of the reference table is context B, and a
+reservation cannot race anything because it happens during boot, before a second CPU or
+an interrupt can allocate.
 
 ## Notes on F-043
 

@@ -1783,3 +1783,39 @@ Contract notes:
 - `free_count < frame_count` is asserted before the increment. Both counts are exact
   throughout `pmm_init`, so a free that would make everything free means the frame was
   not really taken, and the two counters are about to disagree with the map.
+
+## F-044 — `pmm_reserve`
+
+Changed:
+
+- `kernel/mm/pmm.c` — `pmm_reserve`, published on top of the same bitmap primitives
+  pmm_init uses.
+- `kernel/mm/include/pmm.h` — the declaration and its two clamps.
+- `boot/asm/demo_reserve.asm` — new demo: a three frame range, the same range again, an
+  unaligned window, an empty range, a range past the map, and a range that would run off
+  the end of it.
+- `Makefile` — the `RESERVE_DEMO` build variant; `boot/asm/kernel_entry.asm` — its call.
+- `tests/unit_test.sh` — `unit_f044`, 11 checks.
+
+Contract notes:
+
+- The count is decremented only for a frame that was free. Reserving an already reserved
+  range is normal -- the image sits inside a type 1 hole, an MMIO window overlaps the
+  firmware's -- and charging for it would make `free_count` a number that drifts below
+  the truth, which shows up much later as an allocator that runs out with free frames
+  in the map.
+- No lock, and that is the contract, not an omission: `pmm_reserve` is boot only (row
+  F-044 of the reference table is context B). pmm_init calls it before there is a second
+  CPU to race with, and nothing reserves memory afterwards.
+- Two silent clamps: a base past the end of the bitmap takes nothing, and a length that
+  would run past the end is clamped to it. Both mean "there is nothing there to
+  reserve", and neither is an error a caller can act on.
+- The end of the range is computed as a subtraction from the ceiling of the map, not as
+  `base + len`. A caller that passes a length large enough to wrap 64 bits would
+  otherwise turn a reservation of the whole machine into a reservation of the frames
+  just above `base`, and a driver's window would silently overlap the allocator.
+- Whole frames, partial frames included: a frame holding one byte of a BAR is not a
+  frame anyone may be handed, which is why this rounds outwards rather than inwards.
+- `pmm_init` keeps its own private `reserve_range` for the boot path. The two do the same
+  marking; they differ in that `pmm_init` recounts `free_count` from the finished bitmap
+  at the end, so it has no use for a running count during the walk.
