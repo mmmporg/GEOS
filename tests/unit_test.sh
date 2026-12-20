@@ -5592,6 +5592,151 @@ second line" ]; then
     fi
 }
 
+unit_f045() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_init" { print $2; exit }')" ]; then
+        fail "F-045 vmm_init is not a published symbol"
+        return
+    fi
+    pass "F-045 vmm_init is published"
+
+    local vmm_size
+    vmm_size=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_vmm" { print $3; exit }')
+    if [ "$vmm_size" = "16" ]; then
+        pass "F-045 g_vmm is the structure of three fields"
+    else
+        fail "F-045 g_vmm is ${vmm_size:-missing} bytes"
+    fi
+
+    local dis
+    dis=$(objdump -d --disassemble=vmm_init "$ELF" 2>/dev/null)
+
+    if (printf '%s' "$dis" | grep -qE 'mov +%cr3,%r' || printf '%s' "$dis" | grep -qE '<read_cr3>') \
+       && ! printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr3' \
+       && ! printf '%s' "$dis" | grep -qE '<write_cr3>'; then
+        pass "F-045 CR3 is read, the boot tables are not replaced"
+    else
+        fail "F-045 vmm_init rewrites CR3 or never reads it"
+    fi
+
+    if printf '%s' "$dis" | grep -q 'cpuid'; then
+        pass "F-045 the protection bits are gated on CPUID"
+    else
+        fail "F-045 the protection bits are set without asking the processor"
+    fi
+
+    local nomem
+    nomem=$(printf '%s' "$dis" | grep -cE '\$0xfffffffe')
+    if [ "$nomem" -ge 1 ]; then
+        pass "F-045 a table shape the kernel cannot run on is reported as out of memory"
+    else
+        fail "F-045 no GEO_E_NOMEM path in vmm_init"
+    fi
+
+    if printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr0' \
+       && printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr4'; then
+        pass "F-045 CR0.WP and the CR4 bits are written with the registers"
+    else
+        fail "F-045 CR0 or CR4 is never written"
+    fi
+
+    local demo=build/vmm_demo
+    rm -rf "$demo"
+    if ! make VMM_DEMO=1 BUILD="$demo" iso > "$BUILD/f045_build.log" 2>&1; then
+        fail "F-045 demo image did not build, see $BUILD/f045_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f045.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f045.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-045 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status pml4 uc cpu cr0wp smep smap umip smep_ok smap_ok umip_ok dzero kslot lapic same write
+    field() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(field status)
+    pml4=$(field pml4)
+    uc=$(field uc)
+    cpu=$(field cpu)
+    cr0wp=$(field cr0_wp)
+    smep=$(field cr4_smep)
+    smap=$(field cr4_smap)
+    umip=$(field cr4_umip)
+    smep_ok=$(field smep_ok)
+    smap_ok=$(field smap_ok)
+    umip_ok=$(field umip_ok)
+    dzero=$(field direct_zero)
+    kslot=$(field kernel_slot)
+    lapic=$(field lapic_uc)
+    same=$(field same_byte)
+    write=$(field direct_write)
+
+    if [ "$status" = "0x0" ] && [ -n "$pml4" ] && [ "$pml4" != "0x0" ] && [ "$uc" = "0x2" ]; then
+        pass "F-045 the boot tables are adopted and both device pages settled"
+    else
+        fail "F-045 status ${status:-nothing}, root ${pml4:-nothing}, device pages ${uc:-nothing}"
+    fi
+
+    if [ "$cr0wp" = "0x1" ] && [ "$dzero" = "0x1" ] && [ "$kslot" = "0x1" ]; then
+        pass "F-045 write protect is on and both windows cover the frames they claim"
+    else
+        fail "F-045 WP ${cr0wp:-nothing}, direct map start ${dzero:-nothing}, kernel slot ${kslot:-nothing}"
+    fi
+
+    if [ "$lapic" = "0x1" ] && [ "$same" = "0x1" ] && [ "$write" = "0x1" ]; then
+        pass "F-045 the device page is uncached in the table and the two windows alias the same frame"
+    else
+        fail "F-045 uncached ${lapic:-nothing}, alias ${same:-nothing}, direct write ${write:-nothing}"
+    fi
+
+    if [ "$smep" = "0x0" ] && [ "$smap" = "0x0" ] && [ "$smep_ok" = "0x1" ] && [ "$smap_ok" = "0x1" ]; then
+        pass "F-045 a processor without SMEP and SMAP is not reported as a failed enable"
+    else
+        fail "F-045 default processor: smep ${smep:-nothing}, smap ${smap:-nothing}, mask ${cpu:-nothing}"
+    fi
+
+    local ser2="$BUILD/ser_f045_max.txt"
+    rm -f "$ser2"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -cpu max \
+        -display none -serial "file:$ser2" -no-reboot \
+        > "$BUILD/qemu_f045_max.log" 2>&1
+
+    if [ ! -s "$ser2" ]; then
+        fail "F-045 the demo produced no serial output with -cpu max"
+        return
+    fi
+    tr -d '\r' < "$ser2" > "$ser2.clean"
+    ser2="$ser2.clean"
+
+    local m_cpu m_smep m_smap m_umip m_ok1 m_ok2 m_ok3
+    m_cpu=$(awk '$1 == "cpu" { print $2 }' "$ser2")
+    m_smep=$(awk '$1 == "cr4_smep" { print $2 }' "$ser2")
+    m_smap=$(awk '$1 == "cr4_smap" { print $2 }' "$ser2")
+    m_umip=$(awk '$1 == "cr4_umip" { print $2 }' "$ser2")
+    m_ok1=$(awk '$1 == "smep_ok" { print $2 }' "$ser2")
+    m_ok2=$(awk '$1 == "smap_ok" { print $2 }' "$ser2")
+    m_ok3=$(awk '$1 == "umip_ok" { print $2 }' "$ser2")
+
+    if [ "$m_smep" = "0x1" ] && [ "$m_smap" = "0x1" ] \
+       && [ "$m_ok1" = "0x1" ] && [ "$m_ok2" = "0x1" ] && [ "$m_ok3" = "0x1" ] \
+       && [ -n "$m_umip" ] && [ -n "$m_cpu" ]; then
+        pass "F-045 SMEP and SMAP go on where the processor reports them"
+    else
+        fail "F-045 -cpu max: cpu ${m_cpu:-nothing}, smep ${m_smep:-nothing}, smap ${m_smap:-nothing}, umip ${m_umip:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -5637,7 +5782,8 @@ case "${1:-all}" in
     F-042|f042) unit_f042 ;;
     F-043|f043) unit_f043 ;;
     F-044|f044) unit_f044 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044 ;;
+    F-045|f045) unit_f045 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

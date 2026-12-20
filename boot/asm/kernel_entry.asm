@@ -157,6 +157,9 @@ extern demo_free_bad_run
 %ifdef RESERVE_DEMO
 extern demo_reserve_run
 %endif
+%ifdef VMM_DEMO
+extern demo_vmm_run
+%endif
 
 section .text
 kernel_entry:
@@ -392,6 +395,10 @@ kernel_entry:
 %ifdef RESERVE_DEMO
     ; test build only: reserve ranges
     call demo_reserve_run
+%endif
+%ifdef VMM_DEMO
+    ; test build only: adopt the boot tables
+    call demo_vmm_run
 %endif
 
     mov rdi, rbx
