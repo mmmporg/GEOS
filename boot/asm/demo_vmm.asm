@@ -45,8 +45,9 @@ demo_vmm_leaf:
     mov r10, DIRECT_BASE
     add rdi, r10
 
+    mov r10, DIRECT_BASE
     mov r8, [rel g_vmm + V_PML4]
-    add r8, DIRECT_BASE
+    add r8, r10
 
     mov rcx, rdi
     shr rcx, 39
@@ -54,8 +55,9 @@ demo_vmm_leaf:
     mov r9, [r8 + rcx * 8]
     test r9, 1
     jz .none
-    and r9, PTE_ADDR
-    add r9, DIRECT_BASE
+    mov rcx, PTE_ADDR
+    and r9, rcx
+    add r9, r10
 
     mov rcx, rdi
     shr rcx, 30
@@ -65,8 +67,9 @@ demo_vmm_leaf:
     jz .none
     test r9, PTE_PS
     jnz .huge
-    and r9, PTE_ADDR
-    add r9, DIRECT_BASE
+    mov rcx, PTE_ADDR
+    and r9, rcx
+    add r9, r10
 
     mov rcx, rdi
     shr rcx, 21
@@ -76,8 +79,9 @@ demo_vmm_leaf:
     jz .none
     test r9, PTE_PS
     jnz .huge
-    and r9, PTE_ADDR
-    add r9, DIRECT_BASE
+    mov rcx, PTE_ADDR
+    and r9, rcx
+    add r9, r10
 
     mov rcx, rdi
     shr rcx, 12
@@ -178,21 +182,25 @@ demo_vmm_run:
 
     ; the first frame of the direct map is physical frame zero: entry 256 of the top
     ; table, then the first pointer, then the first directory entry, huge or not
+    mov r10, DIRECT_BASE
     mov r8, [rel g_vmm + V_PML4]
-    add r8, DIRECT_BASE
+    add r8, r10
     mov r9, [r8 + 256 * 8]
     test r9, 1
     jz .no_direct
-    and r9, PTE_ADDR
-    add r9, DIRECT_BASE
+    mov rcx, PTE_ADDR
+    and r9, rcx
+    add r9, r10
     mov r9, [r9]
     test r9, 1
     jz .no_direct
-    and r9, PTE_ADDR
-    add r9, DIRECT_BASE
+    mov rcx, PTE_ADDR
+    and r9, rcx
+    add r9, r10
     mov r9, [r9]
     mov rax, r9
-    and rax, PTE_ADDR
+    mov rcx, PTE_ADDR
+    and rax, rcx
     test r9, 1
     jz .no_direct
     test rax, rax
@@ -204,8 +212,9 @@ demo_vmm_run:
 .direct_done:
 
     ; the kernel window occupies the last slot of the top table
+    mov r10, DIRECT_BASE
     mov r8, [rel g_vmm + V_PML4]
-    add r8, DIRECT_BASE
+    add r8, r10
     mov r9, [r8 + 511 * 8]
     and r9, 1
     mov [rel demo_vmm_report + 96], r9

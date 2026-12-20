@@ -19,6 +19,7 @@
 #include "vmm.h"
 
 #include "cpu.h"
+#include "pmm.h"
 #include "kernel/assert.h"
 #include "status.h"
 
@@ -179,4 +180,96 @@ geos_status_t vmm_init(void)
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
 
     return GEO_OK;
+}
+
+/* ---- F-046, a new address space -------------------------------------------- */
+
+/* the sheet fixes the layout of address_space_t at 32 bytes, and the demo reads the
+ * fields through it: a compiler that reorders them would move the test, not the bug */
+_Static_assert(sizeof(address_space_t) == 32, "address_space_t is 32 bytes");
+_Static_assert(__builtin_offsetof(address_space_t, root_phys) == 0, "root first");
+_Static_assert(__builtin_offsetof(address_space_t, asid) == 8, "asid at 8");
+_Static_assert(__builtin_offsetof(address_space_t, refcount) == 12, "refcount at 12");
+_Static_assert(__builtin_offsetof(address_space_t, vma_list) == 16, "vma list at 16");
+_Static_assert(__builtin_offsetof(address_space_t, lock) == 24, "lock at 24");
+
+/* The two slots every space inherits from the kernel. They are copied as whole
+ * entries: the tables below them are the kernel's, shared by every space, and are
+ * never freed with a space. */
+static const uint16_t k_shared_slots[2] = { VMM_PML4_DIRECT, VMM_PML4_KERNEL };
+
+/* asid allocation. A monotonically increasing counter with wraparound is enough for
+ * this unit: the postcondition is that a space is born with a tag no live space holds,
+ * and F-048 replaces this with the counter plus reuse after a targeted invpcid. The
+ * lock is here because two CPUs may create spaces at once, and the counter is the
+ * only piece of state in this file that is not a boot time constant. */
+static uint32_t g_asid_lock;
+static asid_t g_next_asid = 1;
+
+static asid_t take_asid(void)
+{
+    asid_t asid;
+
+    while (__atomic_exchange_n(&g_asid_lock, 1U, __ATOMIC_ACQUIRE) != 0U) {
+        while (__atomic_load_n(&g_asid_lock, __ATOMIC_RELAXED) != 0U) {
+            __asm__ volatile ("pause");
+        }
+    }
+
+    asid = g_next_asid;
+    g_next_asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
+
+    __atomic_store_n(&g_asid_lock, 0U, __ATOMIC_RELEASE);
+
+    return asid;
+}
+
+address_space_t *vmm_new_space(void)
+{
+    /* the kernel space must have been adopted before a space can inherit from it;
+     * there is nothing to copy from otherwise */
+    GEOS_ASSERT(g_vmm.pml4_phys != 0U);
+
+    phys_addr_t root = pmm_alloc_frame();
+
+    if (root == 0U) {
+        return 0;
+    }
+
+    uint64_t *table = table_at(root);
+
+    /* a stale entry in a fresh frame is a mapping nobody asked for, so the whole
+     * table goes to zero before the kernel entries are copied in */
+    for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+        table[i] = 0U;
+    }
+
+    uint64_t *kernel = table_at(g_vmm.pml4_phys);
+
+    for (uint32_t i = 0; i < 2U; i++) {
+        table[k_shared_slots[i]] = kernel[k_shared_slots[i]];
+    }
+
+    /* the descriptor frame, separately from the table: a space whose table is
+     * allocated and whose descriptor is not is a table nobody will ever free, so the
+     * two failures are handled in this order and the table goes back */
+    phys_addr_t desc = pmm_alloc_frame();
+
+    if (desc == 0U) {
+        pmm_free_frame(root);
+        return 0;
+    }
+
+    /* through the direct map, which every space holds, so the pointer survives a
+     * switch of the very space it describes */
+    address_space_t *space = (address_space_t *)(VMM_DIRECT_BASE + desc);
+
+    space->root_phys = root;
+    space->asid = take_asid();
+    space->asid_pad = 0U;
+    space->refcount = 1U;
+    space->vma_list = 0;
+    space->lock = 0U;
+
+    return space;
 }

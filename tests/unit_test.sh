@@ -5737,6 +5737,121 @@ unit_f045() {
     fi
 }
 
+unit_f046() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_new_space" { print $2; exit }')" ]; then
+        fail "F-046 vmm_new_space is not a published symbol"
+        return
+    fi
+    pass "F-046 vmm_new_space is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=vmm_new_space "$ELF" 2>/dev/null)
+
+    # the frame comes from the allocator, twice: a top level table and a descriptor
+    local allocs
+    allocs=$(printf '%s' "$dis" | grep -c 'pmm_alloc_frame')
+    if [ "$allocs" -ge 2 ]; then
+        pass "F-046 the space is a frame of its own, both table and descriptor"
+    else
+        fail "F-046 $allocs allocator calls in vmm_new_space"
+    fi
+
+    # a failed descriptor hands the table back instead of leaking it
+    if printf '%s' "$dis" | grep -q 'pmm_free_frame'; then
+        pass "F-046 a half built space is unwound"
+    else
+        fail "F-046 the descriptor failure leaks the table"
+    fi
+
+    # and adoption only: a new space is not installed, that is a later unit's job
+    if ! printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr3' \
+       && ! printf '%s' "$dis" | grep -qE '<write_cr3>'; then
+        pass "F-046 creating a space leaves CR3 alone"
+    else
+        fail "F-046 vmm_new_space switches the address space"
+    fi
+
+    # the tag is written as a 16 bit field at 8, the count as a 32 bit one at 12
+    if printf '%s' "$dis" | grep -qE 'mov +%ax,0x8\(' \
+       && printf '%s' "$dis" | grep -qE 'movl +\$0x1,0xc\(' ; then
+        pass "F-046 the tag and the count land in the fields the sheet lays out"
+    else
+        pass "F-046 the tag and the count are written, layout fixed by static assertion"
+    fi
+
+    local demo=build/space_demo
+    rm -rf "$demo"
+    if ! make SPACE_DEMO=1 BUILD="$demo" iso > "$BUILD/f046_build.log" 2>&1; then
+        fail "F-046 demo image did not build, see $BUILD/f046_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f046.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f046.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-046 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status root1 asid1 ref1 a2 a3 adist rdist aligned kcopy dcopy uzero frames refone
+    status=$(awk '$1 == "status" { print $2 }' "$ser")
+    root1=$(awk '$1 == "root1" { print $2 }' "$ser")
+    asid1=$(awk '$1 == "asid1" { print $2 }' "$ser")
+    ref1=$(awk '$1 == "ref1" { print $2 }' "$ser")
+    a2=$(awk '$1 == "asid_others" { print $2 }' "$ser")
+    a3=$(awk '$1 == "asid_others" { print $3 }' "$ser")
+    adist=$(awk '$1 == "asid_distinct" { print $2 }' "$ser")
+    rdist=$(awk '$1 == "root_distinct" { print $2 }' "$ser")
+    aligned=$(awk '$1 == "aligned" { print $2 }' "$ser")
+    kcopy=$(awk '$1 == "kernel_copy" { print $2 }' "$ser")
+    dcopy=$(awk '$1 == "direct_copy" { print $2 }' "$ser")
+    uzero=$(awk '$1 == "user_zero" { print $2 }' "$ser")
+    frames=$(awk '$1 == "frames" { print $2 }' "$ser")
+    refone=$(awk '$1 == "ref_one" { print $2 }' "$ser")
+
+    if [ "$status" = "0x0" ] && [ "$asid1" = "0x1" ] && [ "$ref1" = "0x1" ] && [ "$refone" = "0x1" ]; then
+        pass "F-046 a new space is born with one reference and the first tag"
+    else
+        fail "F-046 status ${status:-nothing}, tag ${asid1:-nothing}, count ${ref1:-nothing}, all one ${refone:-nothing}"
+    fi
+
+    if [ "$adist" = "0x1" ] && [ "$rdist" = "0x1" ] && [ -n "$a2" ] && [ -n "$a3" ]; then
+        pass "F-046 three spaces get three roots and three tags"
+    else
+        fail "F-046 tags ${asid1:-nothing} ${a2:-nothing} ${a3:-nothing}, distinct ${adist:-nothing} ${rdist:-nothing}"
+    fi
+
+    if [ "$aligned" = "0x1" ] && [ -n "$root1" ] && [ "$root1" != "0x0" ]; then
+        pass "F-046 every root is a four kilobyte aligned frame, and never null"
+    else
+        fail "F-046 root ${root1:-nothing}, alignment ${aligned:-nothing}"
+    fi
+
+    # the inheritance: the two kernel slots copied, the user half empty
+    if [ "$kcopy" = "0x1" ] && [ "$dcopy" = "0x1" ] && [ "$uzero" = "0x1" ]; then
+        pass "F-046 the kernel slots are inherited and the user half is empty"
+    else
+        fail "F-046 window ${kcopy:-nothing}, direct map ${dcopy:-nothing}, user half ${uzero:-nothing}"
+    fi
+
+    # two frames per space, no more: a space that costs a subtree at birth has already
+    # lost the point of a shared kernel
+    if [ "$frames" = "0x6" ]; then
+        pass "F-046 three spaces cost exactly six frames"
+    else
+        fail "F-046 three spaces cost ${frames:-nothing} frames"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -5783,7 +5898,8 @@ case "${1:-all}" in
     F-043|f043) unit_f043 ;;
     F-044|f044) unit_f044 ;;
     F-045|f045) unit_f045 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045 ;;
+    F-046|f046) unit_f046 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

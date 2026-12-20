@@ -160,6 +160,9 @@ extern demo_reserve_run
 %ifdef VMM_DEMO
 extern demo_vmm_run
 %endif
+%ifdef SPACE_DEMO
+extern demo_space_run
+%endif
 
 section .text
 kernel_entry:
@@ -399,6 +402,10 @@ kernel_entry:
 %ifdef VMM_DEMO
     ; test build only: adopt the boot tables
     call demo_vmm_run
+%endif
+%ifdef SPACE_DEMO
+    ; test build only: create address spaces
+    call demo_space_run
 %endif
 
     mov rdi, rbx

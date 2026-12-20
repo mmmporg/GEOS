@@ -54,6 +54,28 @@
 #define VMM_CPU_SMAP 0x2U
 #define VMM_CPU_UMIP 0x4U
 
+/* Twelve bits of CR3 carry the tag, so an address space is identified by a number
+ * between 1 and 4095. Zero is the kernel's own space, the one the boot path left in
+ * CR3 without a tag at all, and is never handed out. */
+#define MAX_ASID 4096U
+
+/* The virtual address space of one process, sheet section 4. root_phys is the
+ * physical address of its top level table, four byte aligned by construction because
+ * it is a whole frame. Only entries the space owns are reachable through it: the
+ * direct map and the kernel window point at the tables of the kernel, which every
+ * space shares, so a process cannot see the image change underneath it and the
+ * kernel does not have to be remapped on every switch. */
+struct vma;
+
+typedef struct address_space {
+    phys_addr_t root_phys;   /* the PML4 of this space, a frame of its own */
+    asid_t asid;             /* 1..4095, unique among live spaces */
+    uint16_t asid_pad;       /* keeps refcount word aligned, as the sheet lays it out */
+    uint32_t refcount;       /* threads and shared mappings holding this space */
+    struct vma *vma_list;    /* F-049 owns the list; nothing here touches it yet */
+    uint32_t lock;           /* one byte owned at a time by a CPU */
+} address_space_t;
+
 /* Unique state of the VMM. Read by the units above; written once, here. */
 typedef struct {
     uint64_t pml4_phys;    /* root of the adopted tables, as CR3 held it */
@@ -76,5 +98,19 @@ extern vmm_state_t g_vmm;
  * them -- so the status exists for the boot sequence to stop with a name rather
  * than fault somewhere later with no explanation. */
 geos_status_t vmm_init(void);
+
+/* F-046.
+ *
+ * A new address space: one frame for a top level table, zeroed, with the two entries
+ * of the kernel copied in -- the direct map and the kernel window -- and nothing
+ * else. Entry zero, the identity map the boot path built, is deliberately not copied:
+ * a process that could reach the low gibibyte through it would read the kernel image
+ * at its load address while the kernel window also maps it, which is exactly the hole
+ * SMEP and SMAP exist to close.
+ *
+ * The space comes back with asid unique among live spaces and refcount one. Returns
+ * null when the frame allocator is exhausted; there is no other failure, because a
+ * space with no mappings cannot be malformed. */
+address_space_t *vmm_new_space(void);
 
 #endif /* GEOS_MM_VMM_H */
