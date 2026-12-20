@@ -1849,3 +1849,28 @@ Contract notes:
 - `CR0.WP` is set, `CR4.SMEP`/`SMAP`/`UMIP` set only where CPUID reports them. The
   mask is published so "absent" and "failed" stay distinguishable.
 - The identity map of F-003 is kept, and nothing here would notice if it went.
+
+## F-046 - `vmm_new_space`
+
+Changed:
+
+- `kernel/mm/vmm.h` - `MAX_ASID`, `address_space_t` with the sheet's five fields and
+  the two byte pad that keeps `refcount` word aligned, and the declaration.
+- `kernel/mm/vmm.c` - `vmm_new_space`, a two frame allocation, an asid counter under a
+  spin lock, and the `_Static_assert` lines that pin the layout.
+- `boot/asm/demo_space.asm` - new, `demo_space_run`, report at `demo_space_report`.
+- `Makefile` - `ASFLAGS += $(if $(SPACE_DEMO),-DSPACE_DEMO)`.
+- `boot/asm/kernel_entry.asm` - the `%ifdef SPACE_DEMO` extern and call.
+- `boot/asm/demo_vmm.asm` - the 64 bit window bases and the frame mask moved into
+  registers: `add r64, imm64` and `and r64, imm64` do not exist, and NASM had been
+  truncating both to 32 bits with only a warning to show for it.
+- `tests/unit_test.sh` - `unit_f046`, 10 checks, one QEMU run.
+
+Contract notes:
+
+- Two frames per space: the top level table and the descriptor. Nothing else is
+  allocated, and nothing below the two kernel slots is created.
+- The kernel slots are copied, so the direct map and the image are shared, not rebuilt.
+- The identity map is deliberately not copied; the user half of a new table is zero.
+- `asid` in `1..4095`, `refcount == 1`, `root_phys` four kilobyte aligned. `CR3` is not
+  touched: creating a space is not installing one.

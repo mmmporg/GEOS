@@ -56,6 +56,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-043 | `pmm_free_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-043` | green |
 | F-044 | `pmm_reserve` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-044` | green |
 | F-045 | `vmm_init` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-045` | green |
+| F-046 | `vmm_new_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-046` | green |
 
 ## Working environment
 
@@ -96,7 +97,36 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-046 and beyond, nothing written.
+Not yet verified: F-047 and beyond, nothing written.
+
+## Notes on F-046
+
+`vmm_new_space` builds a space out of two frames: one for the top level table, one for
+the descriptor. The table is zeroed first and then exactly two entries are copied from
+the kernel -- the direct map at slot 256 and the kernel window at slot 511. Everything
+else, including the identity map of F-003, stays absent.
+
+- The identity map is not inherited on purpose. A process that reached the low gibibyte
+  through it would read the kernel image at its load address while the kernel window
+  also maps it, which is the hole SMEP and SMAP exist to close. The demo asserts the
+  user half of the new table is zero, entries 0 and 255 both.
+- Two frames per space, measured: three spaces move `free_count` by six. A space that
+  cost a subtree at birth would have lost the point of a shared kernel.
+- The tag comes from a counter under a small spin lock, wrapping at `MAX_ASID`, and zero
+  is never handed out: it is the kernel's own untagged space. F-048 replaces this with
+  the counter plus reuse after a targeted `invpcid`; the postcondition here is only that
+  a live space is born with a tag no other live space holds.
+- The descriptor is allocated after the table, and if it fails the table goes straight
+  back to the allocator. A table nobody will ever free is worse than a failed call.
+- `_Static_assert` fixes the layout the sheet gives: 32 bytes, `root_phys` at 0, `asid`
+  at 8, `refcount` at 12, `vma_list` at 16, `lock` at 24. The demo reads fields at those
+  offsets, so a compiler that reorders them fails the build rather than the test.
+- `CR3` is untouched: a space is created, not installed. That is F-054.
+
+Verified: `make SPACE_DEMO=1 BUILD=build/space iso` under QEMU. `status 0x0`,
+`root1 0x1000`, `asid1 0x1`, `ref1 0x1`, `asid_others 0x2 0x3`, `asid_distinct 0x1`,
+`root_distinct 0x1`, `aligned 0x1`, `kernel_copy 0x1`, `direct_copy 0x1`,
+`user_zero 0x1`, `frames 0x6`, `ref_one 0x1`.
 
 ## Notes on F-045
 
