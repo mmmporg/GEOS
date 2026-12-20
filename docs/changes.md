@@ -1819,3 +1819,33 @@ Contract notes:
 - `pmm_init` keeps its own private `reserve_range` for the boot path. The two do the same
   marking; they differ in that `pmm_init` recounts `free_count` from the finished bitmap
   at the end, so it has no use for a running count during the walk.
+
+## F-045 - `vmm_init`
+
+New files:
+
+- `kernel/mm/vmm.h` - the two windows (`VMM_DIRECT_BASE`, `VMM_KERNEL_BASE`), their
+  slots in the top level table, the page table entry bits this unit reads, the
+  `VMM_CPU_*` feature mask, and `vmm_state_t` with the three fields the rest of the
+  kernel reads.
+- `kernel/mm/vmm.c` - `vmm_init`, with a private four level walk through the direct
+  map and a private CPUID leaf 7 reader.
+- `boot/asm/demo_vmm.asm` - the demo, `demo_vmm_run`, report at `demo_vmm_report`.
+- `Makefile` - `ASFLAGS += $(if $(VMM_DEMO),-DVMM_DEMO)`.
+- `boot/asm/kernel_entry.asm` - the `%ifdef VMM_DEMO` extern and call.
+
+Changed:
+
+- `tests/unit_test.sh` - `unit_f045`, 11 checks, including two QEMU runs, the second
+  with `-cpu max` to exercise the path where SMEP and SMAP are reported.
+
+Contract notes:
+
+- The unit adopts `CR3` and never writes it: `read_cr3` is called, `write_cr3` is not.
+- Both windows must be present and the direct map must start at physical frame zero,
+  otherwise `GEO_E_NOMEM`. Nothing else is returned.
+- Device pages get `PCD|PWT` on their leaf; the number settled is published in
+  `g_vmm.uc_pages`.
+- `CR0.WP` is set, `CR4.SMEP`/`SMAP`/`UMIP` set only where CPUID reports them. The
+  mask is published so "absent" and "failed" stay distinguishable.
+- The identity map of F-003 is kept, and nothing here would notice if it went.

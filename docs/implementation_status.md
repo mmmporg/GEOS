@@ -55,6 +55,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-042 | `pmm_alloc_contiguous` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-042` | green |
 | F-043 | `pmm_free_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-043` | green |
 | F-044 | `pmm_reserve` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-044` | green |
+| F-045 | `vmm_init` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-045` | green |
 
 ## Working environment
 
@@ -95,7 +96,42 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-045 and beyond, nothing written.
+Not yet verified: F-046 and beyond, nothing written.
+
+## Notes on F-045
+
+`vmm_init` adopts the tables that are already in `CR3` instead of building new ones.
+It has no choice worth weighing: the code doing the adopting runs through those tables,
+and a rebuild would first have to find a place to run from. So the unit reads the root,
+checks the two windows that every later unit depends on, settles the cache policy of
+the device pages, and only then turns on the protections.
+
+- The direct map slot (PML4 index 256) and the kernel window slot (511, pointer table
+  entry 510) must both be present, and the direct map must start at physical frame
+  zero. A direct map offset by one frame passes every later translation test and
+  corrupts memory quietly, so it is checked here rather than assumed.
+- Both device pages known to be mapped, the local APIC at `0xFEE00000` and the I/O
+  APIC at `0xFEC00000`, have `PCD` and `PWT` forced on their leaf entry. The check is
+  made by walking back down from the root and reading the entry, not by trusting the
+  count the unit just wrote.
+- `CR0.WP` is set here, and set again in the boot path; the second write is not
+  redundant, it is where the policy belongs from now on.
+- `CR4.SMEP`, `SMAP` and `UMIP` are gated on CPUID leaf 7. The mask is published in
+  `g_vmm.cpu_features`, so a caller can tell "the processor does not have it" from
+  "enabling it failed" -- a machine without SMAP is not a failure of this kernel.
+- The identity map built by F-003 is kept. Removing it means moving the image to a
+  high virtual address with a low load address and a trampoline, which belongs to a
+  later unit; nothing in this one depends on it either way, since every access goes
+  through `VMM_DIRECT_BASE`.
+- `GEO_E_NOMEM` is the only error, and it means "the tables in `CR3` are not a shape
+  this kernel can run on". There is no recovery at that point, only a name for the
+  boot sequence to stop with.
+
+Verified: `make VMM_DEMO=1 BUILD=build/vmm iso` under QEMU, twice. Default processor
+model: `status 0x0`, `pml4 0x126000`, `uc 0x2`, `cpu 0x0`, `cr0_wp 0x1`,
+`cr4_smep 0x0`, `cr4_smap 0x0`, `smep_ok 0x1`, `smap_ok 0x1`, `direct_zero 0x1`,
+`kernel_slot 0x1`, `lapic_uc 0x1`, `same_byte 0x1`, `direct_write 0x1`. With
+`-cpu max`: `cpu 0x3`, `cr4_smep 0x1`, `cr4_smap 0x1`, all three `*_ok` at `0x1`.
 
 ## Notes on F-044
 
