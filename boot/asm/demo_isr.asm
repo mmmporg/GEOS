@@ -31,6 +31,7 @@ demo_isr_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     xor edi, edi
     call cpu_local_init

@@ -20,6 +20,7 @@
 
 #include "status.h"
 #include "types.h"
+#include "pmm.h"
 
 /* the two windows, fixed by the reference sheet section 3.2 and by boot/asm/mem.inc */
 #define VMM_DIRECT_BASE 0xFFFF800000000000ULL
@@ -43,6 +44,29 @@
 #define VMM_PTE_HUGE     (1ULL << 7)
 #define VMM_PTE_GLOBAL   (1ULL << 8)
 #define VMM_PTE_ADDR     0x000FFFFFFFFFF000ULL
+
+/* no execute is the one entry bit above the address: bit 63 set means the page may
+ * not be fetched from, which is the default this kernel wants for anything that is
+ * not code */
+#define VMM_PTE_NX       (1ULL << 63)
+
+/* the rights a caller asks for, sheet section 3.3. They are not entry bits: the
+ * translation to bits happens in exactly one place, vmm_flags_to_entry, so that a
+ * policy change touches one function and not every caller. */
+typedef uint32_t page_flags_t;
+#define VMM_READ   (1U << 0)
+#define VMM_WRITE  (1U << 1)
+#define VMM_EXEC   (1U << 2)
+#define VMM_USER   (1U << 3)
+#define VMM_GLOBAL (1U << 4)
+#define VMM_MMIO   (1U << 5)
+#define VMM_WC     (1U << 6)
+#define VMM_HUGE   (1U << 7)
+
+/* the highest address a process may be given: the canonical half below the kernel.
+ * Anything above is the kernel window or the direct map, and a process that could
+ * name them would not need a system call to read the kernel. */
+#define USER_ADDR_MAX 0x00007FFFFFFFFFFFULL
 
 /* bytes a table entry addresses: the low twelve bits are flags, and bits 51:12 the
  * frame. Everything above 51 is reserved and must read as zero */
@@ -70,7 +94,22 @@
  * direct map and the kernel window point at the tables of the kernel, which every
  * space shares, so a process cannot see the image change underneath it and the
  * kernel does not have to be remapped on every switch. */
-struct vma;
+/* A region of virtual memory with one set of rights, sheet section 2.2. The sheet
+ * fixes the size at 40 bytes; the four fields it lists need 32, so the remaining
+ * eight are declared rather than left to the compiler, and the static assertion in
+ * vmm.c holds the sheet's number.
+ *
+ * The list on a space is sorted by start and never overlaps: a mapping that would
+ * land inside a region is refused instead of silently replacing it, because the
+ * second write is the one that looks like a bug somewhere else later. */
+typedef struct vma {
+    virt_addr_t start;     /* first byte of the region */
+    virt_addr_t end;       /* one past the last byte, page aligned */
+    uint32_t flags;        /* the page_flags_t the whole region carries */
+    uint32_t pad;          /* keeps next word aligned */
+    struct vma *next;      /* next region by ascending start, or null */
+    uint64_t reserved;     /* the sheet's 40 bytes, declared rather than implied */
+} vma_t;
 
 typedef struct address_space {
     phys_addr_t root_phys;   /* the PML4 of this space, a frame of its own */
@@ -159,5 +198,41 @@ extern uint32_t g_asid_flush;
  * the wrap, which no amount of allocating from below would reach in reasonable time.
  * Written here, and by the demo; no other unit touches it. */
 extern asid_t g_asid_next;
+
+/* F-049.
+ *
+ * The only place that turns rights into entry bits, sheet section 4. Returns zero
+ * for a combination the kernel refuses to map: write without read, or no read at
+ * all. Zero is the sentinel because a mapping without present is not a mapping, so
+ * every real answer has at least the present bit. */
+page_entry_t vmm_flags_to_entry(page_flags_t flags);
+
+/* F-049.
+ *
+ * Maps one 4 KiB page of `phys` at `virt` inside `space`, with the rights `flags`.
+ *
+ * Refused, each with GEO_E_INVAL before anything is written: a null space, the
+ * kernel's own space, a non canonical address, an unaligned address on either side,
+ * an address in the kernel half, a rights combination the translator rejects, a
+ * VMM_HUGE request (F-050 owns those), and a range that overlaps a region the space
+ * already has.
+ *
+ * GEO_E_NOMEM when a table frame or a VMA node is not available. Table frames are
+ * allocated as the walk descends and stay with the space, so a failure part way
+ * leaves tables a later call reuses; a mapping is either fully installed or not
+ * installed at all, and a refusal leaves the page tables and the VMA list as they
+ * were.
+ *
+ * The mapping is not made visible to any CPU: this space may not be the one in CR3,
+ * and installing it is not the same as switching to it. F-054/F-055 own that. */
+geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys,
+                      page_flags_t flags);
+
+/* VMA nodes in use, published for the demo. There is no heap yet (F-058), so the
+ * list lives in a fixed pool of VMM_VMA_POOL nodes; a range mapped page by page
+ * merges into one node, which is what keeps that pool from being the first thing to
+ * run out. */
+#define VMM_VMA_POOL 64U
+extern uint32_t g_vma_live;
 
 #endif /* GEOS_MM_VMM_H */

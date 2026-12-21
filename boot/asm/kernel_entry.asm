@@ -169,6 +169,9 @@ extern demo_destroy_run
 %ifdef ASID_DEMO
 extern demo_asid_run
 %endif
+%ifdef MAP_DEMO
+extern demo_map_run
+%endif
 
 section .text
 kernel_entry:
@@ -420,6 +423,10 @@ kernel_entry:
 %ifdef ASID_DEMO
     ; test build only: hand out, recycle and wrap address space tags
     call demo_asid_run
+%endif
+%ifdef MAP_DEMO
+    ; test build only: map pages and refuse the bad requests
+    call demo_map_run
 %endif
 
     mov rdi, rbx

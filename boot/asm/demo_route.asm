@@ -56,6 +56,7 @@ demo_route_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov edi, UART_BASE
     call serial_init
@@ -192,6 +193,7 @@ demo_route_run:
     lea rdi, [rel msg_nl]
     call serial_write
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop rbx
     pop rbp
     ret

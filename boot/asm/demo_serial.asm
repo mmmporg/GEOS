@@ -16,6 +16,7 @@ demo_serial_magic: dq 0
 
 section .text
 demo_serial_run:
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     mov edi, 0x3F8
     call serial_init
     mov edi, 0x3F8
@@ -23,6 +24,7 @@ demo_serial_run:
 
     mov rax, 0x600D5E12
     mov [demo_serial_magic], rax
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

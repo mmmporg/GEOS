@@ -31,6 +31,7 @@ demo_acpi_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov edi, 0x3F8
     call serial_init
@@ -282,6 +283,7 @@ demo_acpi_run:
     lea rdi, [rel msg_nl]
     call serial_write
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop rbx
     pop rbp
     ret

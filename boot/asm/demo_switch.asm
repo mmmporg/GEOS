@@ -98,6 +98,7 @@ thread_b:
 
 ; void demo_switch_run(void)
 demo_switch_run:
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ; a hand built context is nothing but a stack top and an entry point, the rest
     ; of the structure is what a later unit (thread_create) will fill
     ; the topmost word of the stack is reserved: switch_to writes the entry point

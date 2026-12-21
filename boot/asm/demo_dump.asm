@@ -15,6 +15,7 @@ demo_dump_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov rdi, 0x3F8
     call serial_init
@@ -69,6 +70,7 @@ demo_dump_run:
     mov rax, 0x600D18D0
     mov [rel demo_dump_magic], rax
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop rbx
     pop rbp
     ret

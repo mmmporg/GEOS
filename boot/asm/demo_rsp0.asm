@@ -29,6 +29,7 @@ demo_rsp0_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     xor edi, edi
     call cpu_local_init
@@ -83,6 +84,7 @@ demo_rsp0_run:
     mov rax, 0x600D23E1
     mov [rel demo_rsp0_magic], rax
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop rbx
     pop rbp
     ret

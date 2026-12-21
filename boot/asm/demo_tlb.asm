@@ -37,6 +37,7 @@ tlb_pde_saved:      resq 1
 section .text
 bits 64
 demo_tlb_run:
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ; two distinct words in two distinct physical frames, probed through the same
     ; virtual address depending on which frame the PDE points at
     mov rax, V1
@@ -93,6 +94,7 @@ demo_tlb_run:
     mov qword [rel tlb_magic], TLB_MAGIC
 
 .done:
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ret
 
 %endif

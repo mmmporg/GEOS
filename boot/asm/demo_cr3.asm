@@ -28,6 +28,7 @@ cr3_magic:    resq 1
 section .text
 bits 64
 demo_cr3_run:
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ; exactly what the CPU holds, before anything is touched
     call read_cr3
     mov [rel cr3_before], rax
@@ -61,6 +62,7 @@ demo_cr3_run:
 
     mov qword [rel cr3_magic], CR3_MAGIC
 .done:
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ret
 
 %endif

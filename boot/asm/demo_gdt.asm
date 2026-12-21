@@ -32,6 +32,7 @@ demo_gdt_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     ; the block first, so that the segment reload has something to destroy
     xor edi, edi
@@ -85,6 +86,7 @@ demo_gdt_run:
     mov rax, 0x600D21D1
     mov [rel demo_gdt_magic], rax
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop rbx
     pop rbp
     ret

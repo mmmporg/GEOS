@@ -106,6 +106,7 @@ demo_vmm_run:
     push r13
     push r14
     push r15
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov edi, 0x3F8
     call serial_init
@@ -367,6 +368,7 @@ demo_vmm_run:
     lea rdi, [rel msg_nl]
     call serial_write
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop r15
     pop r14
     pop r13

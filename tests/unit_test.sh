@@ -1606,23 +1606,43 @@ unit_f018() {
         return
     fi
 
-    local cap="$BUILD/f018_serial.out"
+    # The dump is 64 KiB through a 16550, and the rate depends on what else the host
+    # is doing: a fixed sleep either races the dump or wastes a minute. The monitor
+    # commands go through a pipe, and the magic is polled until the demo has set it,
+    # which is the only moment the dump is known to be complete.
+    local cap="/tmp/f018_serial.out"
     local out="$BUILD/qemu_f018.log"
-    rm -f "$cap" "$out"
+    local fifo="/tmp/f018_monitor.fifo"
+    local addr=$(( 0x$magic ))
+    rm -f "$cap" "$out" "$fifo"
+    mkfifo "$fifo" || { fail "F-018 could not create the monitor pipe"; return; }
 
-    {
-        sleep 9
-        printf 'xp /1xg 0x%x\n' $((0x$magic))
-        sleep 1
-        printf 'quit\n'
-    } | timeout 40 "$QEMU" \
+    timeout 240 "$QEMU" \
         -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
         -display none -monitor stdio -serial "file:$cap" -no-reboot \
-        > "$out" 2>&1
+        < "$fifo" > "$out" 2>&1 &
+    local qpid=$!
+    exec 3> "$fifo"
+
+    local vmagic="" tries=0
+    while [ "$tries" -lt 90 ]; do
+        printf 'xp /1xg 0x%x\n' "$addr" >&3
+        sleep 2
+        tries=$((tries + 1))
+        tr -d '\r' < "$out" 2>/dev/null > "$out.clean"
+        vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | tail -1)
+        if [ -n "$vmagic" ] && [ "$vmagic" != "0000000000000000" ]; then
+            break
+        fi
+    done
+
+    printf 'quit\n' >&3
+    exec 3>&-
+    wait "$qpid" 2>/dev/null
+    rm -f "$fifo"
 
     tr -d '\r' < "$out" > "$out.clean"
-    local vmagic
-    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | sed -n 1p)
+    vmagic=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean" | tail -1)
 
     if [ "$vmagic" = "00000000600d18d0" ]; then
         pass "F-018 both dumps returned, magic 0x600d18d0"
@@ -5516,9 +5536,11 @@ unit_f039() {
         return
     fi
 
-    local ser="$BUILD/ser_f039.txt"
+    # the dump is 64 KiB through a 16550, and the rate depends on the host, so the
+    # budget is generous and the capture goes to a local file rather than the share
+    local ser="/tmp/ser_f039.txt"
     rm -f "$ser"
-    timeout 60 "$QEMU" \
+    timeout 240 "$QEMU" \
         -machine q35 -m 256M -cdrom "$demo/geos.iso" -boot d \
         -display none -serial "file:$ser" -no-reboot \
         > "$BUILD/qemu_f039.log" 2>&1
@@ -5527,8 +5549,8 @@ unit_f039() {
         fail "F-039 the demo produced no serial output"
         return
     fi
-    tr -d '\r' < "$ser" > "$ser.clean"
-    ser="$ser.clean"
+    tr -d '\r' < "$ser" > "$BUILD/ser_f039.clean.txt"
+    ser="$BUILD/ser_f039.clean.txt"
 
     # the first dump: exactly the two lines that were pushed, in order, and nothing
     # else -- the ring had room, so nothing may be lost and nothing invented
@@ -5864,11 +5886,13 @@ unit_f047() {
     local dis
     dis=$(objdump -d --disassemble=vmm_destroy_space "$ELF" 2>/dev/null)
 
-    # a null space is rejected before anything is read through it
+    # a null space is rejected before anything is read through it. The prologue now
+    # saves the registers first, so the test is looked for in the opening instructions
+    # rather than on the first line; what is asserted is unchanged
     local head
-    head=$(printf '%s' "$dis" | sed -n '/^ /p' | head -2)
+    head=$(printf '%s' "$dis" | sed -n '/^ /p' | head -14)
     if printf '%s' "$head" | grep -qE 'test +%rdi,%rdi' \
-       && printf '%s' "$head" | grep -qE '\bje?\b|\bje +'; then
+       && printf '%s' "$head" | grep -qE 'je +[0-9a-f]+'; then
         pass "F-047 a null space returns before touching memory"
     else
         fail "F-047 the null space is not short circuited"
@@ -6096,6 +6120,149 @@ unit_f048() {
     fi
 }
 
+unit_f049() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_map" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-049 vmm_map is not a published function with a body"
+        return
+    fi
+    pass "F-049 vmm_map is published"
+
+    # the sheet makes the translation function the one place flag bits become entry
+    # bits, so it has to exist on its own and be reachable
+    local trans
+    trans=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_flags_to_entry" { print $2, $3, $4; exit }')
+    if [ -n "$trans" ] && [ "$(printf '%s' "$trans" | awk '{ print $3 }')" = "FUNC" ] \
+       && [ "$(printf '%s' "$trans" | awk '{ print $2 }')" -ne 0 ]; then
+        pass "F-049 vmm_flags_to_entry is published"
+    else
+        fail "F-049 the flag translation is not a published function"
+    fi
+
+    local dis
+    dis=$(objdump -d --disassemble=vmm_flags_to_entry "$ELF" 2>/dev/null)
+
+    # read is the gate: no read means no entry at all, and the no execute bit is set
+    # unless execute was asked for
+    if printf '%s' "$dis" | grep -qE 'test +\$0x1,%dil' \
+       && printf '%s' "$dis" | grep -qE 'bts +\$0x3f,%rax' \
+       && printf '%s' "$dis" | grep -qE 'test +\$0x10,%dil'; then
+        pass "F-049 read gates the entry, execute clears the no execute bit"
+    else
+        fail "F-049 the entry bits are not built from read, execute and global"
+    fi
+
+    local demo=build/map_demo
+    rm -rf "$demo"
+    if ! make MAP_DEMO=1 BUILD="$demo" iso > "$BUILD/f049_build.log" 2>&1; then
+        fail "F-049 demo image did not build, see $BUILD/f049_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f049.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f049.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-049 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status map1 map2 map3 leaf1 leaf2 regions r1s r1e r2s r2e
+    local misaligned noncanon w_no_r overlap leaf_after kernel
+    local frames map_frames net vma_live clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    map1=$(f map1)
+    map2=$(f map2)
+    map3=$(f map3)
+    leaf1=$(f leaf1)
+    leaf2=$(f leaf2)
+    regions=$(f regions)
+    r1s=$(awk '$1 == "region1" { print $2 }' "$ser")
+    r1e=$(awk '$1 == "region1" { print $3 }' "$ser")
+    r2s=$(awk '$1 == "region2" { print $2 }' "$ser")
+    r2e=$(awk '$1 == "region2" { print $3 }' "$ser")
+    misaligned=$(f misaligned)
+    noncanon=$(f noncanon)
+    w_no_r=$(f w_no_r)
+    overlap=$(f overlap)
+    leaf_after=$(f leaf_after)
+    kernel=$(f kernel)
+    frames=$(f frames)
+    map_frames=$(f map_frames)
+    net=$(f net)
+    vma_live=$(f vma_live)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$map1" = "0x0" ] && [ "$map2" = "0x0" ] && [ "$map3" = "0x0" ]; then
+        pass "F-049 three pages are mapped without an error"
+    else
+        fail "F-049 status ${status:-nothing}, maps ${map1:-nothing} ${map2:-nothing} ${map3:-nothing}"
+    fi
+
+    # the writable user page: present, writable, user, and no execute
+    if [ "$leaf1" = "0x8000000000200007" ]; then
+        pass "F-049 a writable user page carries present, write, user and no execute"
+    else
+        fail "F-049 the writable user entry reads ${leaf1:-nothing}"
+    fi
+
+    # the read and execute page: present and user, not writable, and executable
+    if [ "$leaf2" = "0x201005" ]; then
+        pass "F-049 a read only page is not writable and is executable"
+    else
+        fail "F-049 the executable entry reads ${leaf2:-nothing}"
+    fi
+
+    # the rights of the first page differ from the second, so those two regions stay
+    # apart, and the third page joins the second one
+    if [ "$regions" = "0x2" ] && [ "$r1s" = "0x1000" ] && [ "$r1e" = "0x2000" ] \
+       && [ "$r2s" = "0x2000" ] && [ "$r2e" = "0x4000" ]; then
+        pass "F-049 regions split on a rights change and merge on a repeat"
+    else
+        fail "F-049 ${regions:-nothing} regions, ${r1s:-nothing}-${r1e:-nothing} and ${r2s:-nothing}-${r2e:-nothing}"
+    fi
+
+    if [ "$misaligned" = "0xffffffffffffffff" ] && [ "$noncanon" = "0xffffffffffffffff" ] \
+       && [ "$w_no_r" = "0xffffffffffffffff" ] && [ "$overlap" = "0xffffffffffffffff" ] \
+       && [ "$kernel" = "0xffffffffffffffff" ]; then
+        pass "F-049 an unaligned, non canonical, write only, overlapping or kernel address is refused"
+    else
+        fail "F-049 refusals ${misaligned:-nothing} ${noncanon:-nothing} ${w_no_r:-nothing} ${overlap:-nothing} ${kernel:-nothing}"
+    fi
+
+    # a refused call must not have touched the entry it would have replaced
+    if [ -n "$leaf1" ] && [ "$leaf_after" = "$leaf1" ]; then
+        pass "F-049 a refused mapping leaves the entry it would have replaced alone"
+    else
+        fail "F-049 the refused page rewrote the entry, ${leaf1:-nothing} became ${leaf_after:-nothing}"
+    fi
+
+    # five frames from the empty machine: the root table and the descriptor of the
+    # space, then the three tables the mapping built
+    if [ "$frames" = "0x5" ] && [ "$map_frames" = "0x3" ] && [ "$net" = "0x0" ]; then
+        pass "F-049 mapping costs three table frames and destroying gives them all back"
+    else
+        fail "F-049 frames ${frames:-nothing}, mapping alone ${map_frames:-nothing}, net ${net:-nothing}"
+    fi
+
+    if [ "$vma_live" = "0x0" ] && [ "$clean" = "0x1" ]; then
+        pass "F-049 the region nodes go back to the pool"
+    else
+        fail "F-049 live regions ${vma_live:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6145,7 +6312,8 @@ case "${1:-all}" in
     F-046|f046) unit_f046 ;;
     F-047|f047) unit_f047 ;;
     F-048|f048) unit_f048 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048 ;;
+    F-049|f049) unit_f049 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

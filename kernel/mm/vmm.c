@@ -362,6 +362,9 @@ static void release_asid(asid_t asid)
     asid_unlock();
 }
 
+/* defined with F-049 below, used by the destroy path above it */
+static void vma_release_all(address_space_t *space);
+
 address_space_t *vmm_new_space(void)
 {
     /* the kernel space must have been adopted before a space can inherit from it;
@@ -482,7 +485,292 @@ void vmm_destroy_space(address_space_t *space)
         release_table(entry & VMM_PTE_ADDR, 3U);
     }
 
+    vma_release_all(space);
+
     pmm_free_frame(root);
     release_asid(asid);
     pmm_free_frame(desc);
+}
+
+/* ---- F-049, mapping one page ------------------------------------------------ */
+
+/* the sheet fixes vma_t at 40 bytes and this file is where that is checked */
+_Static_assert(sizeof(vma_t) == 40, "vma_t is 40 bytes");
+_Static_assert(__builtin_offsetof(vma_t, start) == 0, "start first");
+_Static_assert(__builtin_offsetof(vma_t, end) == 8, "end at 8");
+_Static_assert(__builtin_offsetof(vma_t, flags) == 16, "flags at 16");
+_Static_assert(__builtin_offsetof(vma_t, next) == 24, "next at 24");
+
+/* The list has no heap to grow in yet (F-058), so the nodes are a fixed pool with a
+ * bit map of what is taken. Sixty four regions is more than a process needs before
+ * the heap exists, and a range mapped page by page costs one node, not one per page,
+ * because neighbours with the same rights merge. */
+static vma_t g_vma_pool[VMM_VMA_POOL];
+static uint64_t g_vma_taken;
+
+uint32_t g_vma_live;
+
+static vma_t *vma_alloc(void)
+{
+    for (uint32_t i = 0U; i < VMM_VMA_POOL; i++) {
+        uint64_t bit = 1ULL << (i & 63U);
+
+        if ((g_vma_taken & bit) != 0U) {
+            continue;
+        }
+
+        g_vma_taken |= bit;
+        g_vma_live++;
+
+        vma_t *node = &g_vma_pool[i];
+        node->start = 0U;
+        node->end = 0U;
+        node->flags = 0U;
+        node->pad = 0U;
+        node->next = 0;
+        node->reserved = 0U;
+
+        return node;
+    }
+
+    return 0;
+}
+
+static void vma_release(vma_t *node)
+{
+    if (node == 0) {
+        return;
+    }
+
+    uint32_t index = (uint32_t)(node - &g_vma_pool[0]);
+
+    if (index < VMM_VMA_POOL && (g_vma_taken & (1ULL << (index & 63U))) != 0U) {
+        g_vma_taken &= ~(1ULL << (index & 63U));
+        g_vma_live--;
+    }
+}
+
+/* the kernel's own space is not a process's: it is the one CR3 starts with and the
+ * one every other space copies its two slots from */
+static geo_bool_t is_own_space(address_space_t *space)
+{
+    return (space == 0 || space->root_phys == 0U || space->root_phys == g_vmm.pml4_phys)
+               ? GEO_TRUE
+               : GEO_FALSE;
+}
+
+/* A virtual address is canonical when bits 63:48 are copies of bit 47. Shifting the
+ * sign out and back is the cheapest way to say that, and it is the check the CPU
+ * itself makes before it faults: doing it here means the caller gets a status, not a
+ * #GP in the middle of a mapping. */
+static geo_bool_t is_canonical(virt_addr_t virt)
+{
+    int64_t sign_extended = (int64_t)(virt << 16) >> 16;
+
+    return (sign_extended == (int64_t)virt) ? GEO_TRUE : GEO_FALSE;
+}
+
+page_entry_t vmm_flags_to_entry(page_flags_t flags)
+{
+    /* a page nobody may read is not a page, and write without read is the one
+     * combination the sheet names as refused */
+    if ((flags & VMM_READ) == 0U) {
+        return 0U;
+    }
+
+    page_entry_t entry = VMM_PTE_PRESENT;
+
+    if ((flags & VMM_WRITE) != 0U) {
+        entry |= VMM_PTE_WRITE;
+    }
+    if ((flags & VMM_USER) != 0U) {
+        entry |= VMM_PTE_USER;
+    }
+    if ((flags & VMM_GLOBAL) != 0U) {
+        entry |= VMM_PTE_GLOBAL;
+    }
+
+    /* NX is the default: a page is executable only when the caller says so, so that
+     * a data page cannot be turned into code by a bug elsewhere */
+    if ((flags & VMM_EXEC) == 0U) {
+        entry |= VMM_PTE_NX;
+    }
+
+    return entry;
+}
+
+/* Fails when [start, end) touches a region that already exists. Touching means
+ * overlapping, not adjoining: a neighbour with the same rights is what a range
+ * mapping produces, and that merges instead of failing. */
+static geos_status_t vma_probe(address_space_t *space, virt_addr_t start, virt_addr_t end)
+{
+    vma_t *node = space->vma_list;
+
+    while (node != 0 && node->start < end) {
+        if (node->end > start) {
+            return GEO_E_INVAL;
+        }
+        node = node->next;
+    }
+
+    return GEO_OK;
+}
+
+/* Inserts [start, end) with `flags`, reusing `node` when a node is needed at all.
+ * The node is handed in by the caller so that the failure to get one happens before
+ * any table is touched. */
+static void vma_insert(address_space_t *space, vma_t *node, virt_addr_t start,
+                       virt_addr_t end, page_flags_t flags)
+{
+    vma_t *prev = 0;
+    vma_t *next = space->vma_list;
+
+    while (next != 0 && next->start < end) {
+        prev = next;
+        next = next->next;
+    }
+
+    if (prev != 0 && prev->end == start && prev->flags == flags) {
+        prev->end = end;
+
+        if (next != 0 && next->start == end && next->flags == flags) {
+            prev->end = next->end;
+            prev->next = next->next;
+            vma_release(next);
+        }
+
+        vma_release(node);
+        return;
+    }
+
+    if (next != 0 && next->start == end && next->flags == flags) {
+        next->start = start;
+        vma_release(node);
+        return;
+    }
+
+    node->start = start;
+    node->end = end;
+    node->flags = flags;
+    node->pad = 0U;
+    node->reserved = 0U;
+    node->next = next;
+
+    if (prev == 0) {
+        space->vma_list = node;
+    } else {
+        prev->next = node;
+    }
+}
+
+geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys,
+                      page_flags_t flags)
+{
+    if (is_own_space(space) != GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    if ((virt & (PAGE_SIZE - 1ULL)) != 0U || (phys & (PAGE_SIZE - 1ULL)) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (is_canonical(virt) == GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    /* the kernel half is not a process's to map: the direct map and the image are
+     * shared through the two slots every space copies, not through this call */
+    if (virt > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    /* F-050 owns the large pages; a level byte arriving here is a caller bug */
+    if ((flags & VMM_HUGE) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    page_entry_t leaf = vmm_flags_to_entry(flags);
+
+    if (leaf == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    geos_status_t status = vma_probe(space, virt, virt + PAGE_SIZE);
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    /* the node is taken before the walk so that a full pool cannot leave a page
+     * mapped and unrecorded; vma_insert gives it back when the range merges */
+    vma_t *node = vma_alloc();
+
+    if (node == 0) {
+        return GEO_E_NOMEM;
+    }
+
+    /* every level above the leaf must allow what the leaf allows: a user page behind
+     * a supervisor pointer table is unreachable, and the failure would look like a
+     * protection fault with nothing wrong in the leaf */
+    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+
+    if ((leaf & VMM_PTE_USER) != 0U) {
+        link |= VMM_PTE_USER;
+    }
+
+    uint64_t *table = table_at(space->root_phys);
+
+    for (int level = 39; level > 12; level -= 9) {
+        uint64_t index = (virt >> level) & (VMM_ENTRIES - 1ULL);
+        page_entry_t entry = table[index];
+
+        if ((entry & VMM_PTE_PRESENT) == 0U) {
+            phys_addr_t frame = pmm_alloc_frame();
+
+            if (frame == 0U) {
+                vma_release(node);
+                return GEO_E_NOMEM;
+            }
+
+            uint64_t *fresh = table_at(frame);
+
+            for (uint64_t i = 0U; i < VMM_ENTRIES; i++) {
+                fresh[i] = 0U;
+            }
+
+            table[index] = (page_entry_t)frame | link;
+            table = fresh;
+        } else {
+            /* a large page in the path is a mapping this call did not make and must
+             * not silently replace */
+            if ((entry & VMM_PTE_HUGE) != 0U) {
+                vma_release(node);
+                return GEO_E_INVAL;
+            }
+
+            table = table_at(entry & VMM_PTE_ADDR);
+        }
+    }
+
+    table[(virt >> 12) & (VMM_ENTRIES - 1ULL)] = (page_entry_t)phys | leaf;
+
+    vma_insert(space, node, virt, virt + PAGE_SIZE, flags);
+
+    return GEO_OK;
+}
+
+/* Gives back every region the space had. Called by the destroy path, which owns the
+ * list for as long as the space exists; nothing else may walk it after this. */
+static void vma_release_all(address_space_t *space)
+{
+    vma_t *node = space->vma_list;
+
+    while (node != 0) {
+        vma_t *next = node->next;
+
+        vma_release(node);
+        node = next;
+    }
+
+    space->vma_list = 0;
 }

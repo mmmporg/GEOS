@@ -24,6 +24,7 @@ demo_isrreg_run:
     push rbp
     mov rbp, rsp
     push rbx
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov edi, 0x41
     lea rsi, [rel demo_isrreg_a]

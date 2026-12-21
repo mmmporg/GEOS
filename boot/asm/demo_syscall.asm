@@ -51,6 +51,7 @@ demo_kernel_stack_top:
 section .text
 bits 64
 demo_syscall_run:
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     ; r15 keeps the kernel window base across every macro below
     mov r15, KERNEL_VIRT_BASE
 

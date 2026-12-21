@@ -47,6 +47,7 @@ demo_alloc_run:
     push rbx
     push r12
     push r13
+    sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
 
     mov edi, 0x3F8
     call serial_init
@@ -239,6 +240,7 @@ demo_alloc_run:
     lea rdi, [rel msg_nl]
     call serial_write
 
+    add rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
     pop r13
     pop r12
     pop rbx
