@@ -57,6 +57,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-044 | `pmm_reserve` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-044` | green |
 | F-045 | `vmm_init` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-045` | green |
 | F-046 | `vmm_new_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-046` | green |
+| F-047 | `vmm_destroy_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-047` | green |
 
 ## Working environment
 
@@ -97,7 +98,37 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-047 and beyond, nothing written.
+Not yet verified: F-048 and beyond, nothing written.
+
+## Notes on F-047
+
+`vmm_destroy_space` is the unit that has to be right about what it does *not* free. It
+decrements the count first and returns if the space is still referenced, so a mapping
+shared with a second holder survives the first one letting go. At zero it sweeps the
+top level table, skipping slots 256 and 511 by index, frees every subtree it finds,
+then the root, then the tag, then the descriptor.
+
+- The skip is by index, not by comparing frame addresses: the two kernel slots hold
+  tables the kernel built once and every space shares. Freeing one would take the direct
+  map or the image away from the next space created, and the failure would appear as a
+  page fault in an unrelated process.
+- A huge entry is not descended into and not freed. It maps a data frame, and this unit
+  owns tables. The only huge entries in the system today are under the kernel slots,
+  which are skipped anyway, but the rule is stated where the sweep is.
+- The descriptor lives inside one of the frames being freed, so `root`, `asid` and its
+  own physical address are read out before anything goes back to the allocator.
+- `asid` and the live count: F-046's counter now consults a 4096 bit map, so a tag that
+  was given back is skipped by the counter until it is free again, and a tag is never
+  handed out twice while its space lives. `g_asid_live` is published for the demo; F-048
+  still owns the real allocator with reuse ordered by `invpcid`.
+- A null space is a no-op, and the refcount gate is checked before the sweep, both
+  visible in the first instructions of the disassembly.
+
+Verified: `make DESTROY_DEMO=1 BUILD=build/destroy iso` under QEMU. `status 0x0`,
+`before 0x1ff19`, `after_created 0x1ff13`, `live_created 0x3`, `after_destroyed 0x1ff19`,
+`live_destroyed 0x0`, `frames_back 0x1`, `shared_free 0x1ff17`, `shared_ref 0x1`,
+`after_second 0x1ff19`, `live_after 0x0`, `direct_slot 0x1`, `kernel_slot 0x1`,
+`null_free 0x1ff19`, `clean 0x1`.
 
 ## Notes on F-046
 

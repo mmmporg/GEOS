@@ -1874,3 +1874,26 @@ Contract notes:
 - The identity map is deliberately not copied; the user half of a new table is zero.
 - `asid` in `1..4095`, `refcount == 1`, `root_phys` four kilobyte aligned. `CR3` is not
   touched: creating a space is not installing one.
+
+## F-047 - `vmm_destroy_space`
+
+Changed:
+
+- `kernel/mm/vmm.c` - `release_table`, `vmm_destroy_space`, an `asid` bit map with
+  `take_asid` skipping taken tags, `release_asid`, and the published `g_asid_live`.
+- `kernel/mm/vmm.h` - the declaration and `extern uint32_t g_asid_live`.
+- `boot/asm/demo_destroy.asm` - new, `demo_destroy_run`, report at
+  `demo_destroy_report`.
+- `Makefile` - `ASFLAGS += $(if $(DESTROY_DEMO),-DDESTROY_DEMO)`.
+- `boot/asm/kernel_entry.asm` - the `%ifdef DESTROY_DEMO` extern and call.
+- `tests/unit_test.sh` - `unit_f047`, 9 checks, one QEMU run.
+
+Contract notes:
+
+- The count is decremented and tested first: a space another holder references is not
+  freed, and the call returns without touching a table.
+- At zero: every owned subtree, then the root, then the tag, then the descriptor. Slots
+  256 and 511 are skipped by index, and a huge entry is skipped rather than freed.
+- A null space is a no-op. The kernel's own space is excluded by an assertion before
+  anything else happens.
+- `CR3` is not touched: destroying a space is not switching away from it.
