@@ -5852,6 +5852,127 @@ unit_f046() {
     fi
 }
 
+unit_f047() {
+    require_tools
+
+    if [ -z "$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_destroy_space" { print $2; exit }')" ]; then
+        fail "F-047 vmm_destroy_space is not a published symbol"
+        return
+    fi
+    pass "F-047 vmm_destroy_space is published"
+
+    local dis
+    dis=$(objdump -d --disassemble=vmm_destroy_space "$ELF" 2>/dev/null)
+
+    # a null space is rejected before anything is read through it
+    local head
+    head=$(printf '%s' "$dis" | sed -n '/^ /p' | head -2)
+    if printf '%s' "$head" | grep -qE 'test +%rdi,%rdi' \
+       && printf '%s' "$head" | grep -qE '\bje?\b|\bje +'; then
+        pass "F-047 a null space returns before touching memory"
+    else
+        fail "F-047 the null space is not short circuited"
+    fi
+
+    # frames go back to the allocator, and the shared slots are skipped by index
+    if printf '%s' "$dis" | grep -q 'pmm_free_frame' \
+       && printf '%s' "$dis" | grep -qE 'cmp +\$0x100,%r' \
+       && printf '%s' "$dis" | grep -qE 'cmp +\$0x1ff,%r'; then
+        pass "F-047 the two kernel slots are excluded by index, everything else is freed"
+    else
+        fail "F-047 the kernel slots are not excluded from the sweep"
+    fi
+
+    # destroying a space never installs one
+    if ! printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr3' \
+       && ! printf '%s' "$dis" | grep -qE '<write_cr3>'; then
+        pass "F-047 destroying a space leaves CR3 alone"
+    else
+        fail "F-047 vmm_destroy_space switches the address space"
+    fi
+
+    # the count is tested before the sweep: a space another holder references survives
+    if printf '%s' "$dis" | grep -qE 'mov +0xc\(%r' \
+       && printf '%s' "$dis" | grep -qE 'sub +\$0x1,%eax' \
+       && printf '%s' "$dis" | grep -qE 'mov +%eax,0xc\('; then
+        pass "F-047 the reference count is decremented and tested first"
+    else
+        fail "F-047 the reference count is not the gate on freeing"
+    fi
+
+    local demo=build/destroy_demo
+    rm -rf "$demo"
+    if ! make DESTROY_DEMO=1 BUILD="$demo" iso > "$BUILD/f047_build.log" 2>&1; then
+        fail "F-047 demo image did not build, see $BUILD/f047_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f047.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f047.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-047 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status before created live_c destroyed live_d back sfree sref second live_a dslot kslot nfree clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    before=$(f before)
+    created=$(f after_created)
+    live_c=$(f live_created)
+    destroyed=$(f after_destroyed)
+    live_d=$(f live_destroyed)
+    back=$(f frames_back)
+    sfree=$(f shared_free)
+    sref=$(f shared_ref)
+    second=$(f after_second)
+    live_a=$(f live_after)
+    dslot=$(f direct_slot)
+    kslot=$(f kernel_slot)
+    nfree=$(f null_free)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$live_c" = "0x3" ] \
+       && [ "$(printf '%d' "$created")" -eq "$(( $(printf '%d' "$before") - 6 ))" ]; then
+        pass "F-047 three spaces take six frames and three tags"
+    else
+        fail "F-047 status ${status:-nothing}, before ${before:-nothing}, created ${created:-nothing}, live ${live_c:-nothing}"
+    fi
+
+    if [ "$back" = "0x1" ] && [ "$destroyed" = "$before" ] && [ "$live_d" = "0x0" ]; then
+        pass "F-047 a full cycle gives every frame and every tag back"
+    else
+        fail "F-047 after destroy ${destroyed:-nothing}, frames back ${back:-nothing}, live ${live_d:-nothing}"
+    fi
+
+    # the count is a count, not a flag: two holders, one destroy, the space survives
+    if [ -n "$sfree" ] && [ "$(printf '%d' "$sfree")" -eq "$(( $(printf '%d' "$before") - 2 ))" ] \
+       && [ "$sref" = "0x1" ] && [ "$second" = "$before" ] && [ "$live_a" = "0x0" ]; then
+        pass "F-047 a shared space outlives the first holder and falls with the last"
+    else
+        fail "F-047 shared free ${sfree:-nothing}, count ${sref:-nothing}, second ${second:-nothing}"
+    fi
+
+    if [ "$dslot" = "0x1" ] && [ "$kslot" = "0x1" ]; then
+        pass "F-047 the kernel windows still point at their tables afterwards"
+    else
+        fail "F-047 direct map ${dslot:-nothing}, kernel window ${kslot:-nothing}"
+    fi
+
+    if [ "$nfree" = "$before" ] && [ "$clean" = "0x1" ]; then
+        pass "F-047 a null space is a no-op and the allocator ends where it started"
+    else
+        fail "F-047 null free ${nfree:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -5899,7 +6020,8 @@ case "${1:-all}" in
     F-044|f044) unit_f044 ;;
     F-045|f045) unit_f045 ;;
     F-046|f046) unit_f046 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046 ;;
+    F-047|f047) unit_f047 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

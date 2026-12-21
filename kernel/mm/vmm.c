@@ -206,22 +206,77 @@ static const uint16_t k_shared_slots[2] = { VMM_PML4_DIRECT, VMM_PML4_KERNEL };
 static uint32_t g_asid_lock;
 static asid_t g_next_asid = 1;
 
-static asid_t take_asid(void)
-{
-    asid_t asid;
+/* one bit per tag, so that a tag given back is a tag the next space may take, and so
+ * that a tag cannot be handed out twice while its space is alive. The kernel's own
+ * space never appears here: it has no tag at all. */
+static uint64_t g_asid_used[MAX_ASID / 64U];
 
+/* tags in use right now, published for the demo and for the counters the scheduler
+ * will print. A number, not a table: whoever reads it does not get a handle on the
+ * allocator. */
+uint32_t g_asid_live;
+
+static void asid_lock(void)
+{
     while (__atomic_exchange_n(&g_asid_lock, 1U, __ATOMIC_ACQUIRE) != 0U) {
         while (__atomic_load_n(&g_asid_lock, __ATOMIC_RELAXED) != 0U) {
             __asm__ volatile ("pause");
         }
     }
+}
 
-    asid = g_next_asid;
+static void asid_unlock(void)
+{
+    __atomic_store_n(&g_asid_lock, 0U, __ATOMIC_RELEASE);
+}
+
+static int asid_is_used(asid_t asid)
+{
+    return (g_asid_used[asid >> 6] & (1ULL << (asid & 63U))) != 0U;
+}
+
+/* The counter advances whether or not the tag it lands on is free, and skips the ones
+ * that are taken: a space born after another died gets a tag of its own without
+ * needing the wrap. F-048 turns this into the allocator of the sheet, with the reuse
+ * ordered by a targeted invpcid; what this unit owes is only that a live space holds a
+ * tag no other live space holds. */
+static asid_t take_asid(void)
+{
+    asid_lock();
+
+    asid_t asid = g_next_asid;
+    uint32_t tries = 0;
+
+    while (asid_is_used(asid) && tries < MAX_ASID) {
+        asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
+        tries++;
+    }
+
+    /* every tag taken: 4095 live spaces, which the sheet gives no error for. The
+     * caller cannot recover, and a silent zero would be a second kernel space */
+    GEOS_ASSERT(tries < MAX_ASID);
+
+    g_asid_used[asid >> 6] |= (1ULL << (asid & 63U));
+    g_asid_live++;
     g_next_asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
 
-    __atomic_store_n(&g_asid_lock, 0U, __ATOMIC_RELEASE);
+    asid_unlock();
 
     return asid;
+}
+
+/* F-047 gives a tag back. The bit is cleared and the count falls; the counter is not
+ * rewound, so the tag is reused when the counter reaches it again, not before. */
+static void release_asid(asid_t asid)
+{
+    asid_lock();
+
+    if (asid != 0U && asid_is_used(asid)) {
+        g_asid_used[asid >> 6] &= ~(1ULL << (asid & 63U));
+        g_asid_live--;
+    }
+
+    asid_unlock();
 }
 
 address_space_t *vmm_new_space(void)
@@ -272,4 +327,79 @@ address_space_t *vmm_new_space(void)
     space->lock = 0U;
 
     return space;
+}
+
+/* ---- F-047, giving an address space back ------------------------------------ */
+
+/* Frees one table and everything below it. Level is the table's own depth: 3 a
+ * pointer table, 2 a directory, 1 a page table. A huge entry is not descended into
+ * and not freed: it maps a data frame, and this unit owns tables, not memory a
+ * process was using. */
+static void release_table(phys_addr_t phys, uint32_t level)
+{
+    if (level > 1U) {
+        uint64_t *table = table_at(phys);
+
+        for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+            uint64_t entry = table[i];
+
+            if ((entry & VMM_PTE_PRESENT) == 0U || (entry & VMM_PTE_HUGE) != 0U) {
+                continue;
+            }
+
+            release_table(entry & VMM_PTE_ADDR, level - 1U);
+        }
+    }
+
+    pmm_free_frame(phys);
+}
+
+void vmm_destroy_space(address_space_t *space)
+{
+    /* a null space is nothing to destroy, and the caller that has one has a bug it
+     * can fix without the kernel dying here */
+    if (space == 0) {
+        return;
+    }
+
+    /* the kernel's own space has no descriptor and no tag, and the boot tables must
+     * outlive everything: destroying them would free the frame the CPU is walking */
+    GEOS_ASSERT(space->root_phys != g_vmm.pml4_phys);
+    GEOS_ASSERT(space->refcount != 0U);
+
+    space->refcount--;
+
+    if (space->refcount != 0U) {
+        return;
+    }
+
+    /* the fields are read out before anything is freed: the descriptor itself lives
+     * in one of the frames this function gives back */
+    phys_addr_t root = space->root_phys;
+    asid_t asid = space->asid;
+    phys_addr_t desc = root == 0U ? 0U : (phys_addr_t)space - VMM_DIRECT_BASE;
+
+    uint64_t *pml4 = table_at(root);
+
+    /* every slot except the two that belong to the kernel. Those point at tables the
+     * kernel built and every space shares: freeing one would take the direct map or
+     * the image away from the next space that is created, which is the failure the
+     * sheet names by saying a shared frame is never freed with a space */
+    for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+        if (i == VMM_PML4_DIRECT || i == VMM_PML4_KERNEL) {
+            continue;
+        }
+
+        uint64_t entry = pml4[i];
+
+        if ((entry & VMM_PTE_PRESENT) == 0U || (entry & VMM_PTE_HUGE) != 0U) {
+            continue;
+        }
+
+        release_table(entry & VMM_PTE_ADDR, 3U);
+    }
+
+    pmm_free_frame(root);
+    release_asid(asid);
+    pmm_free_frame(desc);
 }

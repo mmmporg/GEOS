@@ -163,6 +163,9 @@ extern demo_vmm_run
 %ifdef SPACE_DEMO
 extern demo_space_run
 %endif
+%ifdef DESTROY_DEMO
+extern demo_destroy_run
+%endif
 
 section .text
 kernel_entry:
@@ -406,6 +409,10 @@ kernel_entry:
 %ifdef SPACE_DEMO
     ; test build only: create address spaces
     call demo_space_run
+%endif
+%ifdef DESTROY_DEMO
+    ; test build only: create and give back address spaces
+    call demo_destroy_run
 %endif
 
     mov rdi, rbx

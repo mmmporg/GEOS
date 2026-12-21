@@ -113,4 +113,20 @@ geos_status_t vmm_init(void);
  * space with no mappings cannot be malformed. */
 address_space_t *vmm_new_space(void);
 
+/* F-047.
+ *
+ * Gives the space back. The count falls first, and a space another holder still
+ * references survives: a mapping shared with a second thread outlives the first one
+ * letting go, which is the whole reason the count exists.
+ *
+ * At zero, every table the space owns goes back to the allocator, then the root frame,
+ * then the tag, then the descriptor. The two kernel slots are never touched, and a
+ * huge entry is skipped rather than freed: it maps memory, not a table. A null space is
+ * a no-op. */
+void vmm_destroy_space(address_space_t *space);
+
+/* tags in use. Read by the demo and later by whatever prints a summary; written only
+ * by the two units that hand tags out and take them back */
+extern uint32_t g_asid_live;
+
 #endif /* GEOS_MM_VMM_H */
