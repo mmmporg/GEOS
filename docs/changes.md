@@ -1897,3 +1897,28 @@ Contract notes:
 - A null space is a no-op. The kernel's own space is excluded by an assertion before
   anything else happens.
 - `CR3` is not touched: destroying a space is not switching away from it.
+
+## F-048 - `vmm_alloc_asid`
+
+Changed:
+
+- `kernel/mm/vmm.c` - `vmm_alloc_asid`, the worn bit map, `flush_asid`, the published
+  `g_asid_flush` and `g_asid_next`, `CR4_PCIDE`, and `INVPCID`/`PCID` detection in
+  `cpu_features`. `take_asid` is now a name for `vmm_alloc_asid`.
+- `kernel/mm/include/vmm.h` - the declaration, `VMM_CPU_INVPCID`, `VMM_CPU_PCID`, and
+  `extern uint32_t g_asid_flush` / `extern asid_t g_asid_next`.
+- `boot/asm/demo_asid.asm` - new, `demo_asid_run`, report at `demo_asid_report`.
+- `Makefile` - `ASFLAGS += $(if $(ASID_DEMO),-DASID_DEMO)`.
+- `boot/asm/kernel_entry.asm` - the `%ifdef ASID_DEMO` extern and call.
+- `tests/unit_test.sh` - `unit_f048`, 10 checks, one QEMU run.
+
+Contract notes:
+
+- Tags ascend from the counter and wrap to one at `MAX_ASID`; zero is never handed out.
+- A tag is never handed out twice while its space is alive: the used map is consulted
+  after the counter lands, and taken tags are skipped.
+- A recycled tag is purged before it leaves the allocator, by `INVPCID` type one when
+  `PCID` and `INVPCID` are both available and `CR4.PCIDE` is set, by a `CR3` reload
+  otherwise. A virgin tag is not purged, because there is nothing to purge.
+- Both counters are published for the demo; nothing outside this unit writes them,
+  except the demo's forced wrap.

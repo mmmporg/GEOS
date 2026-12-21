@@ -58,6 +58,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-045 | `vmm_init` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-045` | green |
 | F-046 | `vmm_new_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-046` | green |
 | F-047 | `vmm_destroy_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-047` | green |
+| F-048 | `vmm_alloc_asid` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-048` | green |
 
 ## Working environment
 
@@ -98,7 +99,32 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-048 and beyond, nothing written.
+Not yet verified: F-049 and beyond, nothing written.
+
+## Notes on F-048
+
+`vmm_alloc_asid` turns the tag into a real allocator. The counter alone already made a
+tag unique in time, which is what protects a new space from the dead translations of the
+previous holder; the bit map makes it unique among *live* spaces once tags come back;
+and the second map -- the worn one -- is what tells a virgin tag from a recycled one.
+
+- A tag used for the first time is handed out with no purge at all: nothing in the TLB
+  can carry it. A recycled tag is purged first, and only then does it leave the
+  allocator: `INVPCID` type one with the tag in the descriptor when the processor has
+  both the instruction and `CR4.PCIDE` set, and a `CR3` reload otherwise. The second
+  form is not a fallback nobody took: with `PCIDE` clear every entry is in the untagged
+  context, so reloading `CR3` is what actually drops the old owner's translations, while
+  `INVPCID` on a numbered tag would flush nothing and look like it worked.
+- The purge happens inside the lock. A tag must not reach a second space while its
+  previous owner's entries are still there, and the purge is one instruction.
+- The counter is published as `g_asid_next` because the wrap cannot be observed by
+  allocating from below: 4095 spaces would be needed. The demo starts it at the top
+  instead, which is a white box reading of the same contract.
+- `g_asid_flush` counts purges, so "virgin tags cost nothing" and "recycled ones cost
+  exactly one" are two readings of one number rather than two flags.
+- The scan is under the same locked exchange the rest of the kernel uses, because two
+  CPUs may create spaces at once; with all `MAX_ASID-1` tags live the allocator asserts,
+  since a silent zero would be a second kernel space.
 
 ## Notes on F-047
 
