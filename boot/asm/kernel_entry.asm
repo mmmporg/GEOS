@@ -166,6 +166,9 @@ extern demo_space_run
 %ifdef DESTROY_DEMO
 extern demo_destroy_run
 %endif
+%ifdef ASID_DEMO
+extern demo_asid_run
+%endif
 
 section .text
 kernel_entry:
@@ -413,6 +416,10 @@ kernel_entry:
 %ifdef DESTROY_DEMO
     ; test build only: create and give back address spaces
     call demo_destroy_run
+%endif
+%ifdef ASID_DEMO
+    ; test build only: hand out, recycle and wrap address space tags
+    call demo_asid_run
 %endif
 
     mov rdi, rbx

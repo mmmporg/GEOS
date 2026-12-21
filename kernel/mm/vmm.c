@@ -34,6 +34,7 @@ vmm_state_t g_vmm;
 #define CR4_SMEP (1ULL << 20)
 #define CR4_SMAP (1ULL << 21)
 #define CR4_UMIP (1ULL << 11)
+#define CR4_PCIDE (1ULL << 17)
 
 /* a table, by physical address, through the direct map. Nothing here touches the
  * identity map: if it is ever removed, this file must not care */
@@ -89,6 +90,19 @@ static uint32_t cpu_features(void)
     }
     if ((c & (1U << 2)) != 0U) {
         mask |= VMM_CPU_UMIP;
+    }
+
+    /* INVPCID is leaf seven, bit ten of EBX; PCID is leaf one, bit seventeen of ECX,
+     * and they are asked for separately because they are granted separately */
+    if ((b & (1U << 10)) != 0U) {
+        mask |= VMM_CPU_INVPCID;
+    }
+
+    a = 1U;
+    __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+
+    if ((c & (1U << 17)) != 0U) {
+        mask |= VMM_CPU_PCID;
     }
 
     return mask;
@@ -198,23 +212,40 @@ _Static_assert(__builtin_offsetof(address_space_t, lock) == 24, "lock at 24");
  * never freed with a space. */
 static const uint16_t k_shared_slots[2] = { VMM_PML4_DIRECT, VMM_PML4_KERNEL };
 
-/* asid allocation. A monotonically increasing counter with wraparound is enough for
- * this unit: the postcondition is that a space is born with a tag no live space holds,
- * and F-048 replaces this with the counter plus reuse after a targeted invpcid. The
- * lock is here because two CPUs may create spaces at once, and the counter is the
- * only piece of state in this file that is not a boot time constant. */
+/* ---- F-048, the tag allocator ---------------------------------------------- */
+
+/* asid allocation: a counter that only goes up and wraps, plus two bitmaps.
+ *
+ * The counter is what makes a tag unique in time: a space born now does not get the
+ * tag the previous space had, so the TLB entries of the previous space cannot be
+ * mistaken for its own. The first bitmap is what makes the tag unique among live
+ * spaces, which the counter alone cannot do once a tag has been given back: after a
+ * wrap the counter lands on tags that may still be held, and those are skipped.
+ *
+ * The second bitmap remembers tags that have been live at least once. It exists only
+ * for the flush: a tag never used has no translations anywhere, so handing it out is
+ * free, while a tag coming back into service must be purged first.
+ *
+ * The lock is here because two CPUs may create spaces at once. It is a byte taken with
+ * a locked exchange, the shape this kernel uses everywhere it needs one. */
 static uint32_t g_asid_lock;
-static asid_t g_next_asid = 1;
+
+asid_t g_asid_next = 1;
 
 /* one bit per tag, so that a tag given back is a tag the next space may take, and so
  * that a tag cannot be handed out twice while its space is alive. The kernel's own
  * space never appears here: it has no tag at all. */
 static uint64_t g_asid_used[MAX_ASID / 64U];
 
-/* tags in use right now, published for the demo and for the counters the scheduler
- * will print. A number, not a table: whoever reads it does not get a handle on the
- * allocator. */
+/* tags that have been live at least once: the ones whose old translations may still be
+ * in the TLB. Never cleared, which is the point -- it is a history, not a state. */
+static uint64_t g_asid_worn[MAX_ASID / 64U];
+
+/* tags in use right now and flushes performed, published for the demo and for the
+ * counters the scheduler will print. Numbers, not tables: whoever reads them does not
+ * get a handle on the allocator. */
 uint32_t g_asid_live;
+uint32_t g_asid_flush;
 
 static void asid_lock(void)
 {
@@ -235,17 +266,52 @@ static int asid_is_used(asid_t asid)
     return (g_asid_used[asid >> 6] & (1ULL << (asid & 63U))) != 0U;
 }
 
-/* The counter advances whether or not the tag it lands on is free, and skips the ones
- * that are taken: a space born after another died gets a tag of its own without
- * needing the wrap. F-048 turns this into the allocator of the sheet, with the reuse
- * ordered by a targeted invpcid; what this unit owes is only that a live space holds a
- * tag no other live space holds. */
-static asid_t take_asid(void)
+static int asid_is_worn(asid_t asid)
 {
+    return (g_asid_worn[asid >> 6] & (1ULL << (asid & 63U))) != 0U;
+}
+
+/* Drops every translation the TLB still holds under one tag.
+ *
+ * The cheap form is INVPCID type one -- "invalidate all entries for this PCID" -- with
+ * the tag in the descriptor, and it is only meaningful when the processor both has the
+ * instruction and is using PCIDs at all: with CR4.PCIDE clear, every entry is in the
+ * untagged context, and flushing a numbered one would flush nothing while looking like
+ * it worked. That case, and a processor without INVPCID, reload CR3 instead, which
+ * drops all untagged entries. Either way the count above rises, so a caller can tell a
+ * recycled tag from a virgin one. */
+static void flush_asid(asid_t asid)
+{
+    uint64_t cr4;
+
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+
+    if ((g_vmm.cpu_features & VMM_CPU_INVPCID) != 0U && (cr4 & CR4_PCIDE) != 0U) {
+        struct {
+            uint64_t pcid;
+            uint64_t addr;
+        } desc __attribute__((aligned(16))) = { (uint64_t)asid, 0U };
+
+        __asm__ volatile ("invpcid %0, %1" : : "m"(desc), "r"(1ULL) : "memory");
+    } else {
+        uint64_t cr3;
+
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    }
+
+    g_asid_flush++;
+}
+
+asid_t vmm_alloc_asid(void)
+{
+    asid_t asid;
+    uint32_t tries = 0;
+    int recycled;
+
     asid_lock();
 
-    asid_t asid = g_next_asid;
-    uint32_t tries = 0;
+    asid = g_asid_next;
 
     while (asid_is_used(asid) && tries < MAX_ASID) {
         asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
@@ -256,13 +322,30 @@ static asid_t take_asid(void)
      * caller cannot recover, and a silent zero would be a second kernel space */
     GEOS_ASSERT(tries < MAX_ASID);
 
+    recycled = asid_is_worn(asid);
+
     g_asid_used[asid >> 6] |= (1ULL << (asid & 63U));
+    g_asid_worn[asid >> 6] |= (1ULL << (asid & 63U));
     g_asid_live++;
-    g_next_asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
+    g_asid_next = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
+
+    /* inside the lock on purpose. A tag must not be handed to a second space while the
+     * purge of its previous owner is still pending, and the purge is one instruction:
+     * there is nothing to gain by letting another CPU in between */
+    if (recycled) {
+        flush_asid(asid);
+    }
 
     asid_unlock();
 
     return asid;
+}
+
+/* what F-046 calls. The allocator is public now, so this is a name, not a body: the
+ * space creation path and any later caller get the same tag policy by construction */
+static asid_t take_asid(void)
+{
+    return vmm_alloc_asid();
 }
 
 /* F-047 gives a tag back. The bit is cleared and the count falls; the counter is not

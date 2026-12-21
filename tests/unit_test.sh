@@ -5973,6 +5973,129 @@ unit_f047() {
     fi
 }
 
+unit_f048() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_alloc_asid" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-048 vmm_alloc_asid is not a published function with a body"
+        return
+    fi
+    pass "F-048 vmm_alloc_asid is published"
+
+    # the counter and the flush count are readable from outside, because the demo has to
+    # force the wrap and count the purges
+    local flushsym nextsym
+    flushsym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_asid_flush" { print $2; exit }')
+    nextsym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_asid_next" { print $2; exit }')
+    if [ -n "$flushsym" ] && [ -n "$nextsym" ]; then
+        pass "F-048 the flush count and the counter are published"
+    else
+        fail "F-048 the allocator keeps its counters private"
+    fi
+
+    local dis
+    dis=$(objdump -d --disassemble=vmm_alloc_asid "$ELF" 2>/dev/null)
+
+    # the purge of a recycled tag: INVPCID type one, and the CR3 reload that stands in
+    # for it on a machine without PCID or without the instruction
+    if printf '%s' "$dis" | grep -q 'invpcid' \
+       && printf '%s' "$dis" | grep -qE 'mov +%cr3,%r' \
+       && printf '%s' "$dis" | grep -qE 'mov +%r[a-z0-9]+,%cr3'; then
+        pass "F-048 a recycled tag is purged, by INVPCID or by a CR3 reload"
+    else
+        fail "F-048 the recycler hands out a dirty tag"
+    fi
+
+    # two CPUs may allocate at once, so the scan is under a locked exchange
+    if printf '%s' "$dis" | grep -qE 'xchg +%e[a-z0-9]+,.*g_asid_lock'; then
+        pass "F-048 the scan runs under the tag lock"
+    else
+        fail "F-048 the tag lock is not a locked exchange"
+    fi
+
+    local demo=build/asid_demo
+    rm -rf "$demo"
+    if ! make ASID_DEMO=1 BUILD="$demo" iso > "$BUILD/f048_build.log" 2>&1; then
+        fail "F-048 demo image did not build, see $BUILD/f048_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f048.txt"
+    rm -f "$ser"
+    timeout 120 "$QEMU" \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
+        -display none -serial "file:$ser" -no-reboot \
+        > "$BUILD/qemu_f048.log" 2>&1
+
+    if [ ! -s "$ser" ]; then
+        fail "F-048 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status first reused follow_a follow_b wrap_hi wrap_lo virgin recycle live_mid distinct ascending wrapped nonzero live_end clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    first=$(f asid_first)
+    reused=$(f asid_reused)
+    follow_a=$(f asid_follow)
+    follow_b=$(awk '$1 == "asid_follow" { print $3 }' "$ser")
+    wrap_hi=$(f asid_wrap)
+    wrap_lo=$(awk '$1 == "asid_wrap" { print $3 }' "$ser")
+    virgin=$(f flush_virgin)
+    recycle=$(f flush_recycled)
+    live_mid=$(f live_mid)
+    distinct=$(f distinct)
+    ascending=$(f ascending)
+    wrapped=$(f wrapped)
+    nonzero=$(f nonzero)
+    live_end=$(f live_end)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$first" = "0x1" ]; then
+        pass "F-048 the first tag is one, and zero is never handed out"
+    else
+        fail "F-048 status ${status:-nothing}, first tag ${first:-nothing}"
+    fi
+
+    if [ "$virgin" = "0x1" ]; then
+        pass "F-048 a tag used for the first time costs no flush"
+    else
+        fail "F-048 a virgin tag was flushed, or was not detected as one"
+    fi
+
+    if [ "$recycle" = "0x1" ] && [ "$reused" = "$first" ]; then
+        pass "F-048 a tag given back is taken again and purged exactly once"
+    else
+        fail "F-048 the recycled tag came back as ${reused:-nothing} with ${recycle:-nothing} flush"
+    fi
+
+    if [ "$distinct" = "0x1" ] && [ "$ascending" = "0x1" ] \
+       && [ "$(printf '%d' "$follow_b")" -eq "$(( $(printf '%d' "$follow_a") + 1 ))" ]; then
+        pass "F-048 the counter ascends and no live space shares a tag"
+    else
+        fail "F-048 follow ${follow_a:-nothing} ${follow_b:-nothing}, distinct ${distinct:-nothing}, ascending ${ascending:-nothing}"
+    fi
+
+    if [ "$wrap_hi" = "0xfff" ] && [ "$wrapped" = "0x1" ] \
+       && [ "$(printf '%d' "$wrap_lo")" -lt 4095 ] && [ "$(printf '%d' "$wrap_lo")" -gt 0 ]; then
+        pass "F-048 the counter wraps at MAX_ASID to the lowest free tag"
+    else
+        fail "F-048 wrap ${wrap_hi:-nothing} then ${wrap_lo:-nothing}, wrapped ${wrapped:-nothing}"
+    fi
+
+    if [ "$live_mid" = "0x3" ] && [ "$nonzero" = "0x1" ] \
+       && [ "$live_end" = "0x0" ] && [ "$clean" = "0x1" ]; then
+        pass "F-048 the live count tracks the spaces and returns to zero"
+    else
+        fail "F-048 live ${live_mid:-nothing} then ${live_end:-nothing}, nonzero ${nonzero:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6021,7 +6144,8 @@ case "${1:-all}" in
     F-045|f045) unit_f045 ;;
     F-046|f046) unit_f046 ;;
     F-047|f047) unit_f047 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047 ;;
+    F-048|f048) unit_f048 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

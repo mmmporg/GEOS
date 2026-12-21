@@ -53,6 +53,11 @@
 #define VMM_CPU_SMEP 0x1U
 #define VMM_CPU_SMAP 0x2U
 #define VMM_CPU_UMIP 0x4U
+/* INVPCID and PCID are separate: a processor may have PCIDs (a tag in CR3 that the
+ * TLB keeps apart) without the instruction that flushes one of those tags alone.
+ * F-048 needs both for the cheap flush, and reloads CR3 when either is missing. */
+#define VMM_CPU_INVPCID 0x8U
+#define VMM_CPU_PCID   0x10U
 
 /* Twelve bits of CR3 carry the tag, so an address space is identified by a number
  * between 1 and 4095. Zero is the kernel's own space, the one the boot path left in
@@ -125,8 +130,34 @@ address_space_t *vmm_new_space(void);
  * a no-op. */
 void vmm_destroy_space(address_space_t *space);
 
+/* F-048.
+ *
+ * Hands out one address space tag: the lowest one at or after the counter that no live
+ * space holds, wrapping to one when the counter runs off the top. Zero is never handed
+ * out, because zero is the kernel's own space.
+ *
+ * A tag that has been used before still has the translations of its previous owner in
+ * the TLB under that number, so it goes back into service only after those are gone:
+ * INVPCID type one with that tag when the processor has PCID and INVPCID, a CR3 reload
+ * otherwise, which drops every untagged entry. A tag that is being used for the first
+ * time has nothing to flush and is handed out as it stands.
+ *
+ * There is no error return: with all MAX_ASID-1 tags live the allocator asserts, because
+ * a silent zero would be a second kernel space and a tag nobody owns. */
+asid_t vmm_alloc_asid(void);
+
 /* tags in use. Read by the demo and later by whatever prints a summary; written only
  * by the two units that hand tags out and take them back */
 extern uint32_t g_asid_live;
+
+/* how many times a recycled tag was flushed before being handed out. A count rather
+ * than a total, so that "virgin tags are not flushed" and "recycled ones are" are two
+ * readings of this number and not one */
+extern uint32_t g_asid_flush;
+
+/* the counter itself, published because the demo has to start it at the top to watch
+ * the wrap, which no amount of allocating from below would reach in reasonable time.
+ * Written here, and by the demo; no other unit touches it. */
+extern asid_t g_asid_next;
 
 #endif /* GEOS_MM_VMM_H */
