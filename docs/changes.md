@@ -1898,6 +1898,54 @@ Contract notes:
   anything else happens.
 - `CR3` is not touched: destroying a space is not switching away from it.
 
+## F-049 - `vmm_map`
+
+Changed:
+
+- `abi/status.h` - `geo_bool_t` with `GEO_TRUE` and `GEO_FALSE`. The header already
+  carried the status codes; the boolean a hardware flag maps onto is an ABI type, not a
+  kernel one, because the engine will read the same answers.
+- `kernel/mm/include/vmm.h` - `page_flags_t` and the eight `VMM_*` bits, `USER_ADDR_MAX`,
+  `VMM_PTE_NX`, `vma_t`, the declarations of `vmm_flags_to_entry` and `vmm_map`, the
+  `VMM_VMA_POOL` size of the region pool, and `extern uint32_t g_vma_live`.
+- `kernel/mm/vmm.c` - `vmm_flags_to_entry`, the region pool (`vma_alloc`, `vma_release`,
+  `vma_release_all`), `vma_probe`, `vma_insert`, `is_own_space`, `is_canonical` and
+  `vmm_map`; `vmm_destroy_space` now releases the regions of the space before the frame
+  that holds its descriptor goes back.
+- `boot/asm/demo_map.asm` - new, `demo_map_run`, report at `demo_map_report`.
+- `Makefile` - `ASFLAGS += $(if $(MAP_DEMO),-DMAP_DEMO)`.
+- `boot/asm/kernel_entry.asm` - the `%ifdef MAP_DEMO` extern and call.
+- `tests/unit_test.sh` - `unit_f049`, 11 checks, one QEMU run; `unit_f018` now polls
+  the demo marker instead of sleeping a fixed nine seconds; `unit_f047` looks for the
+  null test in the first fourteen instructions rather than the first two.
+- `boot/asm/demo_*.asm` - twenty seven demo routines now keep `rsp` at a multiple of
+  sixteen at every call, as the C ABI requires. Not a style sweep: F-036 was faulting
+  on the first `movaps` of the callee's frame.
+
+Contract notes:
+
+- One call maps exactly one 4 KiB page. The physical and the virtual address must both
+  be page aligned, the virtual one must be canonical and below `USER_ADDR_MAX`, and the
+  space must not be the kernel's own: `vmm_map` takes a space to map *into*, and the
+  kernel space is mapped by the boot tables before there is a call to make.
+- The entry bits come from `vmm_flags_to_entry` and from nowhere else. No read means no
+  entry at all, which is how `W` without `R` is refused; execute is what clears the no
+  execute bit, so a page is non executable unless it was asked for. User pages are
+  reached through pointer tables that carry `PRESENT|WRITE|USER`.
+- The regions are a sorted, non overlapping list, one node per run of pages with the same
+  rights: two neighbouring runs with identical rights merge into one node, which is what
+  keeps a large mapping from costing a node per page. A refused call inserts nothing and
+  writes no entry.
+- `VMM_HUGE` is refused here: a 2 MiB or 1 GiB mapping is F-050, and silently ignoring
+  the bit would map 4 KiB where the caller asked for two megabytes.
+- The nodes come from a fixed pool of 64, taken and released through a bit map, because
+  there is no heap until F-058. Exhaustion is `GEO_E_NOMEM` and leaves the tables as they
+  were: the node is taken before the first table is built, so a call that cannot record
+  its region cannot leave a page mapped and unrecorded either.
+- A table frame allocated on the way down stays with the space if the walk fails later.
+  It is empty, it is reachable from the root, and the next call reuses it; the space
+  frees it with the rest when it is destroyed.
+
 ## F-048 - `vmm_alloc_asid`
 
 Changed:

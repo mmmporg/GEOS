@@ -59,6 +59,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-046 | `vmm_new_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-046` | green |
 | F-047 | `vmm_destroy_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-047` | green |
 | F-048 | `vmm_alloc_asid` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-048` | green |
+| F-049 | `vmm_map` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-049` | green |
 
 ## Working environment
 
@@ -99,7 +100,51 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
-Not yet verified: F-049 and beyond, nothing written.
+## Notes on F-049
+
+`vmm_map` is where the page tables stop being boot tables and start being a service. It
+maps one page and it says no a lot: unaligned, non canonical, above the user limit,
+inside the kernel space, write without read, huge, already mapped. Each of those is a
+call that would otherwise produce a mapping the rest of the kernel assumes cannot exist.
+
+- The entry bits have a single source. `vmm_flags_to_entry` is the only place a
+  `page_flags_t` becomes a `page_entry_t`, and it returns zero for a combination it will
+  not encode. `vmm_map` treats that zero as a refusal rather than as a present-and-nothing
+  entry, so `WRITE` without `READ` cannot slip through the table builder.
+- Execution is opt in. The no execute bit is set unless `VMM_EXEC` was asked for, which
+  means the default for every page in the system is non executable. The demo reads a
+  writable user entry back as `0x8000000000200007` -- present, write, user, no execute --
+  and a read-only one as `0x201005`, present and user with the no execute bit clear.
+- The region list is what makes the space destructible and what F-053 will unmap from. It
+  is sorted and non overlapping, and the insert merges a neighbour with identical rights,
+  so the third page of the demo joins the second: the demo asks for three pages with two
+  different rights and gets two regions, `0x1000-0x2000` and `0x2000-0x4000`.
+- A refusal is not allowed to half happen. The region node is taken before the first
+  table is allocated, the overlap is probed before anything is written, and the page table
+  entry is written last, immediately before the region is recorded. The demo maps a page,
+  then asks for the same page again, and reads the entry back unchanged.
+- The kernel space is not a target. `vmm_map` takes the space to map into; mapping into
+  the kernel's own tables would let a caller add user mappings to the tables every space
+  shares, so the address of the boot root is refused.
+- Frames are accounted for, because a leak here is invisible until the machine is out of
+  memory. The demo starts from a fresh space, maps three pages, and finds exactly three
+  table frames spent -- the pointer table, the directory and the page table -- with the
+  pointer and directory levels shared between pages that fall in the same table. After
+  the space is destroyed the free count is back where it started.
+- The first full run of this unit also exposed a fault that had nothing to do with
+  mapping: F-036's demo died with `#GP` on a `movaps` inside `acpi_find_rsdp`. The call
+  came from a demo routine whose prologue had popped a multiple of sixteen bytes, so the
+  callee entered with `rsp` eight bytes off and gcc's aligned store to a local hit an
+  unaligned address. The ABI number is easy to state -- at the `call`, `rsp` must be a
+  multiple of sixteen -- and easy to get wrong in hand written asm, and it fails by
+  decoder choice rather than by logic, so a demo can sit broken until the compiler
+  starts using SSE in a callee. Twenty seven routines were off; each now adjusts `rsp`
+  by eight around its body, and the audit that found them is `tools/check_stack_align.py`.
+- Forty bytes for `vma_t` with four named fields is nine words against five. The sheet
+  fixes the size, so the layout is filled out explicitly with `pad` and `reserved` and
+  asserted, rather than left to the compiler to pad silently.
+
+Not yet verified: F-050 and beyond, nothing written.
 
 ## Notes on F-048
 
