@@ -1970,3 +1970,45 @@ Contract notes:
   otherwise. A virgin tag is not purged, because there is nothing to purge.
 - Both counters are published for the demo; nothing outside this unit writes them,
   except the demo's forced wrap.
+
+## Test harness: local tree, kept variant objects, checksummed dumps
+
+Three costs in the harness had nothing to do with the code under test. Measured on the
+reference machine (Inspiron 7566, i5-6300HQ, WSL2, repository on the `A:` share, QEMU
+without KVM):
+
+- a demo variant took 10 s to build on the 9p share, 2.1 s on ext4, 0.2 s when nothing
+  had changed;
+- each of the 46 variant trees was wiped before its build, so every run paid the full
+  compile again, 45 times over;
+- two demos pushed 64 KiB through the emulated 16550, roughly 45 s each, and several
+  tests then waited out a 120 s timeout on a machine that had already halted.
+
+Changed:
+
+- `tools/sync_tree.sh` mirrors the tree into a local directory and `tools/test_fast.sh`
+  compiles and tests there, with the cross toolchain on `PATH`. Defaults are
+  `$HOME/geos` and `$HOME/cross/bin`, overridable through `GEOS_BUILD` and `GEOS_CROSS`.
+  `build/` is never copied: it belongs to the machine that compiles.
+- `Makefile` emits `-MMD -MP` dependency files and includes them back, so a reused tree
+  still rebuilds every object that included a changed header. Measured on one touched
+  header: 0.5 s for the whole object set of a variant, against 2.1 s for a cold build.
+- `tests/unit_test.sh` keeps each variant tree, one tree per variant, and
+  `wipe()` removes it only when `GEOS_REBUILD_ALL=1`.
+- `serial.c` grew a tap, closed by default and opened only by a demo: while open, the
+  bytes that `serial_panic_dump` emits are folded into FNV-1a 64 in the guest instead of
+  going to the port. The dump runs unchanged; what changes is the destination. The short
+  case still goes out on the wire in both demos, and F-016/F-017 keep the port itself
+  under test.
+- `qemu_until()` runs a demo until its last known line appears and then stops the process,
+  so the budget bounds a hang instead of pricing every run at the timeout.
+
+Effect, per unit, wall clock: F-018 60 s to 3 s, F-039 250 s to 2 s, F-049 122 s to 2 s.
+The dependency on `python3` is optional and only sharpens the two checksum tests: without
+it they compare against the recorded constants instead of recomputing them.
+
+Contract notes:
+
+- F-016 used to find the LSR.5 poll inside `serial_write` because -O2 inlined
+  `serial_put_byte` into it. The tap made that function too big to inline, so the check
+  now reads both bodies and passes on whichever one holds the poll.

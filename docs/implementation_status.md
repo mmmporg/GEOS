@@ -100,6 +100,32 @@ F-002 numbers moved with F-004 on purpose: the register dump is taken after the
 deliberate halt, so `CR0` and `CR4` now also show paging, write protect and PAE.
 The test only asserts the bits the unit owns.
 
+## Notes on the test harness
+
+The harness builds 46 demo variants, one per unit, and it used to pay three costs that
+had nothing to do with the unit under test: a full compile per variant because each tree
+was wiped first, that compile happening on a 9p share at 10 s per variant instead of 2 s
+on ext4, and two demos pushing 64 KiB through the emulated 16550 at roughly 45 s each
+before the test waited out the rest of a 120 s timeout.
+
+- `tools/sync_tree.sh` mirrors the tree into a local directory and `tools/test_fast.sh`
+  builds and tests there. `build/` is not copied: it belongs to the machine that compiles.
+- Each variant tree is now kept. One tree belongs to one variant, so make only rebuilds
+  what changed -- 0.2 s when nothing did, 0.5 s for one touched source or header, against
+  2.1 s for a cold build. `-MMD -MP` in the `Makefile` is what makes that safe: a header
+  change still rebuilds every object that included it. `GEOS_REBUILD_ALL=1` restores the
+  wipe when a build is suspected of being stale.
+- `qemu_until()` stops a run as soon as the demo's last known line lands on the serial
+  file, so the budget bounds a hang rather than pricing every run at the timeout.
+- The 64 KiB dumps in F-018 and F-039 are folded into FNV-1a 64 in the guest through a
+  test-only tap in `serial.c`. The dump runs unchanged and the checksum covers every byte
+  it would have sent; the short dump in both demos still goes out through the port, and
+  F-016/F-017 keep the port itself under test.
+
+Per unit, wall clock: F-018 60 s to 3 s, F-039 250 s to 2 s, F-049 122 s to 2 s. The
+`python3` dependency is optional: without it the two checksum tests compare against
+recorded constants instead of recomputing them from the generator.
+
 ## Notes on F-049
 
 `vmm_map` is where the page tables stop being boot tables and start being a service. It
