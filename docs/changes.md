@@ -2012,3 +2012,31 @@ Contract notes:
 - F-016 used to find the LSR.5 poll inside `serial_write` because -O2 inlined
   `serial_put_byte` into it. The tap made that function too big to inline, so the check
   now reads both bodies and passes on whichever one holds the poll.
+
+## Test harness: every demo run stops when the demo stops
+
+`qemu_until()` already watched for a known last line, but only three units used it. The
+other twenty-one demo runs still paid a blind `timeout`, 120 s in ten of them, after a
+machine that had already halted. They now go through the helper:
+
+- The last line each demo writes was read out of its assembly (`tags.py`), and each run
+  is watched for it with `grep -qE` every 50 ms.
+- Three runs have no last line: the F-038 panic demo, its null-message twin, and the
+  F-043 assertion demo. They park the CPU, so the helper takes `-` as marker and stops
+  the run once the capture has been silent for 1.5 s, which is what a parked CPU looks
+  like from outside.
+- The helper now answers 0 when QEMU exited by itself and 2 when it had to stop it. That
+  distinction is a real one: F-038 asserted `rc -eq 124` to mean "the machine never
+  left", and with the helper the same statement is `rc -eq 2`.
+
+Effect, eighteen units (F-030 to F-038, F-040 to F-048) in 76 s of wall clock, against
+1720 s of budget alone before. The remaining blind waits are the ~30 interactive monitor
+blocks, each an 8 s boot allowance before `info registers` or `xp`; they are left alone
+because the monitor and the guest share one pipe there and the allowance is the only
+clock available.
+
+Contract notes:
+
+- `-serial file:` is added by the helper, so a call site must not pass `-serial` itself.
+- The helper writes QEMU's own output to `$cap.qemu` instead of a per-unit log, so a
+  failed run is diagnosed from the capture next to it.

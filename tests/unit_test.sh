@@ -44,26 +44,49 @@ norm_addr() {
 }
 
 # A demo prints its last line and then halts, which never stops the machine: with a
-# blind timeout the test costs exactly the timeout, 120 s in the two worst cases.
-# When the last line a demo writes is known, the run is watched for it and the
-# process is stopped as soon as it lands, so the budget only bounds a hang.
-# Usage: qemu_until <capture> <marker-ere> <budget-seconds> [qemu args...]
+# blind timeout the test costs exactly the timeout, 120 s in the worst cases. When the
+# last line a demo writes is known, the run is watched for it and the process is stopped
+# as soon as it lands, so the budget only bounds a hang. A demo with no last line -- a
+# panic, an assertion, anything that parks the CPU -- is given "-" as marker and the run
+# is stopped when the capture has been silent for a second and a half, which is what a
+# parked CPU looks like from outside.
+#
+# Returns 0 when QEMU exited by itself, 2 when the helper had to stop it. The two cases
+# are a real difference: a machine that is still running when nothing more can happen is
+# what a parked CPU looks like, and one test asserts exactly that.
+#
+# Usage: qemu_until <capture> <marker-ere|-> <budget-seconds> [qemu args...]
 qemu_until() {
     local cap=$1 marker=$2 budget=$3
     shift 3
     rm -f "$cap"
     "$QEMU" "$@" -serial "file:$cap" > "$cap.qemu" 2>&1 &
     local pid=$!
-    local waited=0
+    local waited=0 quiet=0 prev=-1 size
     while [ "$waited" -lt "$((budget * 20))" ]; do
-        grep -qE "$marker" "$cap" 2>/dev/null && break
-        kill -0 "$pid" 2>/dev/null || break
+        if [ "$marker" != "-" ]; then
+            grep -qE "$marker" "$cap" 2>/dev/null && break
+        else
+            size=$(wc -c < "$cap" 2>/dev/null)
+            size=${size:-0}
+            if [ "$size" -gt 0 ] && [ "$size" = "$prev" ]; then
+                quiet=$((quiet + 1))
+                [ "$quiet" -ge 30 ] && break
+            else
+                quiet=0
+            fi
+            prev=$size
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null
+            return 0
+        fi
         sleep 0.05
         waited=$((waited + 1))
     done
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
-    return 0
+    return 2
 }
 
 
@@ -3614,11 +3637,8 @@ unit_f030() {
     fi
 
     local ser="$BUILD/ser_f030.txt"
-    rm -f "$ser"
-    timeout 40 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f030.log" 2>&1
+    qemu_until "$ser" '^svr_again ' 40 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-030 the demo produced no serial output"
@@ -3738,11 +3758,8 @@ unit_f031() {
     fi
 
     local ser="$BUILD/ser_f031.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f031.log" 2>&1
+    qemu_until "$ser" '^isr_after ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-031 the demo produced no serial output"
@@ -3839,11 +3856,8 @@ unit_f032() {
     fi
 
     local ser="$BUILD/ser_f032.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f032.log" 2>&1
+    qemu_until "$ser" '^lvt_after ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-032 the demo produced no serial output"
@@ -3982,11 +3996,8 @@ unit_f033() {
     fi
 
     local ser="$BUILD/ser_f033.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f033.log" 2>&1
+    qemu_until "$ser" '^count ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-033 the demo produced no serial output"
@@ -4138,11 +4149,8 @@ unit_f034() {
     fi
 
     local ser="$BUILD/ser_f034.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f034.log" 2>&1
+    qemu_until "$ser" '^unmasked ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-034 the demo produced no serial output"
@@ -4261,11 +4269,8 @@ unit_f035() {
     fi
 
     local ser="$BUILD/ser_f035.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f035.log" 2>&1
+    qemu_until "$ser" '^count ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-035 the demo produced no serial output"
@@ -4373,11 +4378,8 @@ unit_f036() {
     fi
 
     local ser="$BUILD/ser_f036.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f036.log" 2>&1
+    qemu_until "$ser" '^synth_want ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-036 the demo produced no serial output"
@@ -4534,11 +4536,8 @@ unit_f037() {
     fi
 
     local ser="$BUILD/ser_f037.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f037.log" 2>&1
+    qemu_until "$ser" '^other_type ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-037 the demo produced no serial output"
@@ -4702,11 +4701,8 @@ unit_f038() {
     fi
 
     local ser="$BUILD/ser_f038.txt"
-    rm -f "$ser"
-    timeout 30 "$QEMU" \
-        -machine q35 -m 256M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f038.log" 2>&1
+    qemu_until "$ser" '-' 30 \
+        -machine q35 -m 256M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
     local rc=$?
 
     if [ ! -s "$ser" ]; then
@@ -4716,10 +4712,11 @@ unit_f038() {
     tr -d '\r' < "$ser" > "$ser.clean"
     ser="$ser.clean"
 
-    # the machine never leaves: QEMU is still running when the timeout fires, which is
-    # exactly what a parked CPU looks like from outside
-    if [ "$rc" -eq 124 ]; then
-        pass "F-038 the machine is still running when the timeout fires"
+    # The machine never leaves: the output settles and QEMU is still running when the
+    # helper stops it, which is exactly what a parked CPU looks like from outside. The
+    # helper answers 0 when QEMU exited by itself and 2 when it had to stop it.
+    if [ "$rc" -eq 2 ]; then
+        pass "F-038 the machine is still running when the output settles"
     else
         fail "F-038 QEMU exited by itself, status $rc"
     fi
@@ -4773,11 +4770,8 @@ unit_f038() {
     fi
 
     local ser2="$BUILD/ser_f038_null.txt"
-    rm -f "$ser2"
-    timeout 30 "$QEMU" \
-        -machine q35 -m 256M -cdrom "$demo2/geos.iso" -boot d \
-        -display none -serial "file:$ser2" -no-reboot \
-        > "$BUILD/qemu_f038_null.log" 2>&1
+    qemu_until "$ser2" '-' 30 \
+        -machine q35 -m 256M -cdrom "$demo2/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser2" ]; then
         fail "F-038 the null demo produced no serial output"
@@ -4861,11 +4855,8 @@ unit_f044() {
     fi
 
     local ser="$BUILD/ser_f044.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f044.log" 2>&1
+    qemu_until "$ser" '^count_sane ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-044 the demo produced no serial output"
@@ -4994,11 +4985,8 @@ unit_f043() {
     fi
 
     local ser="$BUILD/ser_f043.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f043.log" 2>&1
+    qemu_until "$ser" '^e_is_a ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-043 the demo produced no serial output"
@@ -5080,11 +5068,8 @@ unit_f043() {
     fi
 
     local ser2="$BUILD/ser_f043_bad.txt"
-    rm -f "$ser2"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d \
-        -display none -serial "file:$ser2" -no-reboot \
-        > "$BUILD/qemu_f043_bad.log" 2>&1
+    qemu_until "$ser2" '-' 120 \
+        -machine q35 -m 512M -cdrom "$bad/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser2" ]; then
         fail "F-043 the double free demo produced no serial output"
@@ -5162,11 +5147,8 @@ unit_f042() {
     fi
 
     local ser="$BUILD/ser_f042.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f042.log" 2>&1
+    qemu_until "$ser" '^free_after ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-042 the demo produced no serial output"
@@ -5295,11 +5277,8 @@ unit_f041() {
     fi
 
     local ser="$BUILD/ser_f041.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f041.log" 2>&1
+    qemu_until "$ser" '^last_usable ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-041 the demo produced no serial output"
@@ -5448,11 +5427,8 @@ unit_f040() {
     fi
 
     local ser="$BUILD/ser_f040.txt"
-    rm -f "$ser"
-    timeout 60 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f040.log" 2>&1
+    qemu_until "$ser" '^bad_status ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-040 the demo produced no serial output"
@@ -5770,11 +5746,8 @@ unit_f045() {
     fi
 
     local ser="$BUILD/ser_f045.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f045.log" 2>&1
+    qemu_until "$ser" '^direct_write ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-045 the demo produced no serial output"
@@ -5827,11 +5800,8 @@ unit_f045() {
     fi
 
     local ser2="$BUILD/ser_f045_max.txt"
-    rm -f "$ser2"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -cpu max \
-        -display none -serial "file:$ser2" -no-reboot \
-        > "$BUILD/qemu_f045_max.log" 2>&1
+    qemu_until "$ser2" '^direct_write ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -cpu max -display none -no-reboot
 
     if [ ! -s "$ser2" ]; then
         fail "F-045 the demo produced no serial output with -cpu max"
@@ -5910,11 +5880,8 @@ unit_f046() {
     fi
 
     local ser="$BUILD/ser_f046.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f046.log" 2>&1
+    qemu_until "$ser" '^ref_one ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-046 the demo produced no serial output"
@@ -6031,11 +5998,8 @@ unit_f047() {
     fi
 
     local ser="$BUILD/ser_f047.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f047.log" 2>&1
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-047 the demo produced no serial output"
@@ -6147,11 +6111,8 @@ unit_f048() {
     fi
 
     local ser="$BUILD/ser_f048.txt"
-    rm -f "$ser"
-    timeout 120 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d \
-        -display none -serial "file:$ser" -no-reboot \
-        > "$BUILD/qemu_f048.log" 2>&1
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
 
     if [ ! -s "$ser" ]; then
         fail "F-048 the demo produced no serial output"
