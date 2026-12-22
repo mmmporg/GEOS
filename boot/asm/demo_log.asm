@@ -15,6 +15,11 @@
     extern serial_init
     extern serial_write
     extern serial_write_hex
+    extern serial_write_dec
+    extern serial_tap_begin
+    extern serial_tap_end
+    extern g_serial_tap_hash
+    extern g_serial_tap_bytes
     extern log_push
     extern serial_panic_dump
 
@@ -56,7 +61,13 @@ demo_log_run:
 
     lea rdi, [rel msg_dump2]
     call serial_write
+    ; the second dump is one full ring, 64 KiB, which costs a minute through the
+    ; emulated UART. The tap folds the bytes into an FNV-1a 64 instead, and the
+    ; test recomputes the same fold over the 65536 W's it asked for: the dump
+    ; still runs unchanged, only its destination is not the wire
+    call serial_tap_begin
     call serial_panic_dump
+    call serial_tap_end
     lea rdi, [rel msg_end2]
     call serial_write
 
@@ -90,6 +101,22 @@ demo_log_run:
     lea rdi, [rel msg_nl]
     call serial_write
 
+    ; what the second dump produced, and how many bytes it produced it from
+    lea rdi, [rel msg_hash2]
+    call serial_write
+    mov rdi, [rel g_serial_tap_hash]
+    call serial_write_hex
+    lea rdi, [rel msg_count2]
+    call serial_write
+    mov rdi, [rel g_serial_tap_bytes]
+    call serial_write_dec
+    lea rdi, [rel msg_nl]
+    call serial_write
+
+    ; the last line on the wire, so the harness can stop waiting for a timeout
+    lea rdi, [rel msg_done]
+    call serial_write
+
     pop rbp
     ret
 
@@ -104,6 +131,9 @@ msg_head1:  db "head1 ", 0
 msg_wrote1: db "wrote1 ", 0
 msg_wrote2: db "wrote2 ", 0
 msg_head2:  db "head2 ", 0
+msg_hash2:  db "hash2 ", 0
+msg_count2: db 0x0D, 0x0A, "count2 ", 0
+msg_done:   db "F039-DONE", 0x0D, 0x0A, 0
 msg_nl:     db 0x0D, 0x0A, 0
 
 ; exactly LOG_RING_SIZE bytes, and no terminator inside them

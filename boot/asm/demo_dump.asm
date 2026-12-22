@@ -7,6 +7,13 @@
 
     extern serial_init
     extern serial_panic_dump
+    extern serial_write
+    extern serial_write_hex
+    extern serial_write_dec
+    extern serial_tap_begin
+    extern serial_tap_end
+    extern g_serial_tap_hash
+    extern g_serial_tap_bytes
     extern g_log_ring
     extern g_log_head
 
@@ -65,7 +72,26 @@ demo_dump_run:
     jb .gen
 
     mov dword [rel g_log_head], 70012
+
+    ; the second dump is the whole ring. Pushed through the 16550 it costs about a
+    ; minute of emulation, and what the test has to know is the exact byte
+    ; sequence, which a checksum of all 65536 bytes answers as well as the wire
+    ; does. The tap swaps the port for an FNV-1a 64 fold, the dump itself runs
+    ; unchanged, and the two numbers below are what the test recomputes on its side
+    call serial_tap_begin
     call serial_panic_dump
+    call serial_tap_end
+
+    lea rdi, [rel tag_hash]
+    call serial_write
+    mov rdi, [rel g_serial_tap_hash]
+    call serial_write_hex
+    lea rdi, [rel tag_count]
+    call serial_write
+    mov rdi, [rel g_serial_tap_bytes]
+    call serial_write_dec
+    lea rdi, [rel tag_nl]
+    call serial_write
 
     mov rax, 0x600D18D0
     mov [rel demo_dump_magic], rax
@@ -77,6 +103,9 @@ demo_dump_run:
 
 section .rodata
 dump_begin: db "F018-BEGIN", 13, 10, 0, 0, 0, 0
+tag_hash:   db 13, 10, "F018-HASH ", 0
+tag_count:  db 13, 10, "F018-COUNT ", 0
+tag_nl:     db 13, 10, 0
 
 section .data
 demo_dump_magic: dq 0

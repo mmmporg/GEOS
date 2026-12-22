@@ -22,13 +22,19 @@ INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
+# A variant tree is reused from one run to the next, so a header change has to
+# rebuild everything that included it, not only the file that was touched. The
+# compiler writes the list next to the object and the bottom of the file reads
+# it back. Without this the reuse would be a stale build waiting to happen.
+DEPFLAGS := -MMD -MP
+
 CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
-            -Wall -Wextra -Werror $(INCLUDES)
+            -Wall -Wextra -Werror $(DEPFLAGS) $(INCLUDES)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
-            -Wall -Wextra -Werror $(INCLUDES)
+            -Wall -Wextra -Werror $(DEPFLAGS) $(INCLUDES)
 ASFLAGS  := -f elf64 -g -F dwarf
 # test only switch: builds an image that reaches Ring 3 instead of kernel_main,
 # since the transition never returns. Never set for a real image.
@@ -152,3 +158,6 @@ check: all
 clean:
 	rm -rf $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.iso $(BUILD)/iso $(BUILD)/*.log
 	find $(BUILD) -mindepth 1 -type d -not -name iso -exec rm -rf {} + 2>/dev/null || true
+
+# the dependency files, produced by DEPFLAGS, are themselves make fragments
+-include $(C_OBJECTS:.o=.d) $(CXX_OBJECTS:.o=.d)

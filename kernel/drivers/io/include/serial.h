@@ -77,4 +77,17 @@ void serial_write_dec(uint64_t v);
  * that expects to continue: it is the last readable thing the kernel produces. */
 void serial_panic_dump(void);
 
+/* Test hook, and nothing else reads it: while the tap is open every byte that
+ * would have gone to the port is folded into an FNV-1a 64 accumulator instead.
+ * A 64 KiB dump through a 16550 runs at roughly 1.5 KB/s under emulation, and
+ * what a test of the dump has to establish is the byte sequence, not the wire,
+ * which F-016 and F-017 already cover on short strings.
+ * serial_tap_begin resets the accumulator and opens the tap; serial_tap_end
+ * closes it, leaving the two counters for the caller to print. */
+void serial_tap_begin(void);
+void serial_tap_end(void);
+extern uint8_t  g_serial_tap;        /* non zero while the tap is open */
+extern uint64_t g_serial_tap_hash;   /* FNV-1a 64 of the bytes seen */
+extern uint64_t g_serial_tap_bytes;  /* how many bytes that was */
+
 #endif /* GEOS_DRIVERS_IO_SERIAL_H */

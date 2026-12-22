@@ -13,6 +13,26 @@
 
 serial_port_t g_serial;
 
+/* Test hook, see serial.h: the tap replaces the port with an FNV-1a 64 fold, so a
+ * 64 KiB dump can be checked in the guest in microseconds instead of being pushed
+ * through the emulated UART for a minute. It starts closed and only a demo opens
+ * it, so no boot path and no panic can ever travel through it. */
+uint8_t  g_serial_tap;
+uint64_t g_serial_tap_hash;
+uint64_t g_serial_tap_bytes;
+
+void serial_tap_begin(void)
+{
+    g_serial_tap_hash = 0xCBF29CE484222325ULL;
+    g_serial_tap_bytes = 0;
+    g_serial_tap = 1;
+}
+
+void serial_tap_end(void)
+{
+    g_serial_tap = 0;
+}
+
 void serial_init(uint16_t base)
 {
     /* the guard is the whole of the idempotence: after a first call the port is
@@ -76,6 +96,13 @@ void serial_write(const char *s)
  * construction rather than by a lock. */
 static void serial_put_byte(char c)
 {
+    if (g_serial_tap != 0) {
+        g_serial_tap_hash ^= (uint8_t)c;
+        g_serial_tap_hash *= 0x100000001B3ULL;
+        ++g_serial_tap_bytes;
+        return;
+    }
+
     uint16_t base = g_serial.base;
 
     while ((inb((uint16_t)(base + SERIAL_REG_LSR)) & SERIAL_LSR_THR_EMPTY) == 0) {

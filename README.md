@@ -14,7 +14,7 @@ The single boundary between kernel and engine is the `abi/` directory.
     lib/geosrt/     freestanding C++ runtime
     userland/engine/  Ring 3 game engine
     tests/          unit_test.sh, global_test.sh, abi_check.c
-    tools/          build_iso.sh, iso/grub.cfg
+    tools/          build_iso.sh, sync_tree.sh, test_fast.sh, iso/grub.cfg
     docs/           single source of documentation
 
 ## Build
@@ -26,6 +26,14 @@ Scripts are POSIX shell.
     make iso        # build/geos.iso
     make check      # unit tests
     sh tests/global_test.sh
+
+When the repository sits on a share -- 9p under WSL, SMB, a network mount -- compile on
+a local copy instead: a demo variant costs 2 s there against 10 s on the share, and
+nothing at all when only one source file moved.
+
+    tools/test_fast.sh f049        # mirror to $HOME/geos, build there, run one unit
+    tools/test_fast.sh f045 f046   # several units, one invocation each
+    tools/test_fast.sh all         # the whole set
 
 ## Rules
 
