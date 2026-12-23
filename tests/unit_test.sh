@@ -6322,6 +6322,148 @@ unit_f049() {
     fi
 }
 
+unit_f050() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_map_huge" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-050 vmm_map_huge is not a published function with a body"
+        return
+    fi
+    pass "F-050 vmm_map_huge is published"
+
+    # the level byte is a gate and not a hint: two and three are the only pages the CPU
+    # can name, and the 1 GiB case is a branch of its own
+    local dis
+    dis=$(objdump -d --disassemble=vmm_map_huge "$ELF" 2>/dev/null)
+
+    if printf '%s' "$dis" | grep -qE '\-0x2\(%r8\)' \
+       && printf '%s' "$dis" | grep -qE 'cmp +\$0x3,%r8b'; then
+        pass "F-050 only levels two and three are accepted, three taking its own path"
+    else
+        fail "F-050 the level argument is not gated to two and three"
+    fi
+
+    local demo=build/huge_demo
+    wipe "$demo"
+    if ! make HUGE_DEMO=1 BUILD="$demo" iso > "$BUILD/f050_build.log" 2>&1; then
+        fail "F-050 demo image did not build, see $BUILD/f050_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f050.txt"
+    qemu_until "$ser" '^clean ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-050 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status huge2 huge3 leaf2 leaf3 link regions r1s r1e r2s r2e
+    local level1 level4 misv misp user overlap kernel noncanon map4k leaf_after
+    local frames map_frames net vma_live clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    huge2=$(f huge2)
+    huge3=$(f huge3)
+    leaf2=$(f leaf2)
+    leaf3=$(f leaf3)
+    link=$(f link)
+    regions=$(f regions)
+    r1s=$(awk '$1 == "region1" { print $2 }' "$ser")
+    r1e=$(awk '$1 == "region1" { print $3 }' "$ser")
+    r2s=$(awk '$1 == "region2" { print $2 }' "$ser")
+    r2e=$(awk '$1 == "region2" { print $3 }' "$ser")
+    level1=$(f level1)
+    level4=$(f level4)
+    misv=$(f misaligned_v)
+    misp=$(f misaligned_p)
+    user=$(f user)
+    overlap=$(f overlap)
+    kernel=$(f kernel)
+    noncanon=$(f noncanon)
+    map4k=$(f map4k)
+    leaf_after=$(f leaf_after)
+    frames=$(f frames)
+    map_frames=$(f map_frames)
+    net=$(f net)
+    vma_live=$(f vma_live)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$huge2" = "0x0" ] && [ "$huge3" = "0x0" ]; then
+        pass "F-050 a 2 MiB page and a 1 GiB page are mapped without an error"
+    else
+        fail "F-050 status ${status:-nothing}, huge2 ${huge2:-nothing}, huge3 ${huge3:-nothing}"
+    fi
+
+    # the 2 MiB leaf holds the physical frame as given, with huge, write and no execute
+    if [ "$leaf2" = "0x8000000020000083" ]; then
+        pass "F-050 the 2 MiB entry carries present, write, huge and no execute"
+    else
+        fail "F-050 the 2 MiB entry reads ${leaf2:-nothing}"
+    fi
+
+    # the 1 GiB leaf: present, huge, executable, and nothing else
+    if [ "$leaf3" = "0x40000081" ]; then
+        pass "F-050 the 1 GiB entry carries present and huge, executable"
+    else
+        fail "F-050 the 1 GiB entry reads ${leaf3:-nothing}"
+    fi
+
+    # the tables the walk built are plain pointers: a huge bit there would make the
+    # pointer table itself a mapping
+    if [ "$link" = "0x3" ]; then
+        pass "F-050 the tables the walk built are present and writable, not huge"
+    else
+        fail "F-050 the pointer table entry reads ${link:-nothing}"
+    fi
+
+    if [ "$regions" = "0x2" ] && [ "$r1s" = "0x20000000" ] && [ "$r1e" = "0x20200000" ] \
+       && [ "$r2s" = "0x40000000" ] && [ "$r2e" = "0x80000000" ]; then
+        pass "F-050 the two pages are recorded as a 2 MiB and a 1 GiB region"
+    else
+        fail "F-050 ${regions:-nothing} regions, ${r1s:-nothing}-${r1e:-nothing} and ${r2s:-nothing}-${r2e:-nothing}"
+    fi
+
+    # a level the CPU cannot name, an unaligned address on either side, a user bit, an
+    # overlap, the kernel window, a non canonical address, and a 4 KiB page inside the
+    # large one
+    if [ "$level1" = "0xffffffffffffffff" ] && [ "$level4" = "0xffffffffffffffff" ] \
+       && [ "$misv" = "0xffffffffffffffff" ] && [ "$misp" = "0xffffffffffffffff" ] \
+       && [ "$user" = "0xffffffffffffffff" ] && [ "$overlap" = "0xffffffffffffffff" ] \
+       && [ "$kernel" = "0xffffffffffffffff" ] && [ "$noncanon" = "0xffffffffffffffff" ] \
+       && [ "$map4k" = "0xffffffffffffffff" ]; then
+        pass "F-050 bad level, misaligned, user, overlapping, kernel, non canonical and 4 KiB inside are refused"
+    else
+        fail "F-050 refusals ${level1:-nothing} ${level4:-nothing} ${misv:-nothing} ${misp:-nothing} ${user:-nothing} ${overlap:-nothing} ${kernel:-nothing} ${noncanon:-nothing} ${map4k:-nothing}"
+    fi
+
+    if [ -n "$leaf2" ] && [ "$leaf_after" = "$leaf2" ]; then
+        pass "F-050 the refused calls leave the large entry untouched"
+    else
+        fail "F-050 the refused page rewrote the entry, ${leaf2:-nothing} became ${leaf_after:-nothing}"
+    fi
+
+    # two frames for the space, then one pointer table and one directory for the 2 MiB
+    # page; the 1 GiB page shares that pointer table and costs nothing
+    if [ "$frames" = "0x4" ] && [ "$map_frames" = "0x2" ] && [ "$net" = "0x0" ]; then
+        pass "F-050 two large pages cost two table frames, and destroying gives them back"
+    else
+        fail "F-050 frames ${frames:-nothing}, mapping alone ${map_frames:-nothing}, net ${net:-nothing}"
+    fi
+
+    if [ "$vma_live" = "0x0" ] && [ "$clean" = "0x1" ]; then
+        pass "F-050 the region nodes go back to the pool"
+    else
+        fail "F-050 live regions ${vma_live:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6372,7 +6514,8 @@ case "${1:-all}" in
     F-047|f047) unit_f047 ;;
     F-048|f048) unit_f048 ;;
     F-049|f049) unit_f049 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049 ;;
+    F-050|f050) unit_f050 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

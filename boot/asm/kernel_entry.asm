@@ -172,6 +172,9 @@ extern demo_asid_run
 %ifdef MAP_DEMO
 extern demo_map_run
 %endif
+%ifdef HUGE_DEMO
+extern demo_huge_run
+%endif
 
 section .text
 kernel_entry:
@@ -427,6 +430,10 @@ kernel_entry:
 %ifdef MAP_DEMO
     ; test build only: map pages and refuse the bad requests
     call demo_map_run
+%endif
+%ifdef HUGE_DEMO
+    ; test build only: map large pages and refuse the bad requests
+    call demo_huge_run
 %endif
 
     mov rdi, rbx

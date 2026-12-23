@@ -759,6 +759,123 @@ geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys
     return GEO_OK;
 }
 
+geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t phys,
+                           page_flags_t flags, uint8_t level)
+{
+    /* the two levels that carry an address in the upper half of a walk, sheet ET-08.
+     * A 4 KiB mapping is vmm_map's, and a level byte it does not know is a caller bug
+     * rather than a request to round */
+    if (level != 2U && level != 3U) {
+        return GEO_E_INVAL;
+    }
+
+    uint64_t shift = (level == 3U) ? 30U : 21U;
+    uint64_t size = 1ULL << shift;
+    uint64_t mask = size - 1ULL;
+
+    if (is_own_space(space) != GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    /* both sides, because the entry stores the physical address with its low bits
+     * gone: an unaligned physical frame would be mapped at the rounded address and
+     * nothing downstream would notice */
+    if ((virt & mask) != 0U || (phys & mask) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (is_canonical(virt) == GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    if (virt > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    /* v1 keeps the large pages for the kernel's own mappings. A user page of 2 MiB
+     * would have to answer what happens when F-053 unmaps half of it, and the answer
+     * is a table split this unit does not have. */
+    if ((flags & VMM_USER) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    page_entry_t leaf = vmm_flags_to_entry(flags);
+
+    if (leaf == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    leaf |= VMM_PTE_HUGE;
+
+    geos_status_t status = vma_probe(space, virt, virt + size);
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    vma_t *node = vma_alloc();
+
+    if (node == 0) {
+        return GEO_E_NOMEM;
+    }
+
+    /* no user bit is possible on the pointer tables here: the request was refused
+     * above when it asked for one */
+    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+
+    uint64_t *table = table_at(space->root_phys);
+
+    /* the walk stops one level above the leaf, so the last table entered is the one
+     * the huge entry belongs to: a 1 GiB page hangs off the pointer table at 30, a
+     * 2 MiB page off the directory at 21 */
+    for (int at = 39; at > (int)shift; at -= 9) {
+        uint64_t index = (virt >> at) & (VMM_ENTRIES - 1ULL);
+        page_entry_t entry = table[index];
+
+        if ((entry & VMM_PTE_PRESENT) == 0U) {
+            phys_addr_t frame = pmm_alloc_frame();
+
+            if (frame == 0U) {
+                vma_release(node);
+                return GEO_E_NOMEM;
+            }
+
+            uint64_t *fresh = table_at(frame);
+
+            for (uint64_t i = 0U; i < VMM_ENTRIES; i++) {
+                fresh[i] = 0U;
+            }
+
+            table[index] = (page_entry_t)frame | link;
+            table = fresh;
+        } else {
+            /* a large page in the path covers more than the request does, so it cannot
+             * be replaced by a table without losing what it maps */
+            if ((entry & VMM_PTE_HUGE) != 0U) {
+                vma_release(node);
+                return GEO_E_INVAL;
+            }
+
+            table = table_at(entry & VMM_PTE_ADDR);
+        }
+    }
+
+    uint64_t slot = (virt >> shift) & (VMM_ENTRIES - 1ULL);
+
+    /* a leaf already there would be a mapping the region list does not know about,
+     * which nothing in this kernel writes today and nothing may overwrite either */
+    if ((table[slot] & VMM_PTE_PRESENT) != 0U) {
+        vma_release(node);
+        return GEO_E_INVAL;
+    }
+
+    table[slot] = (page_entry_t)phys | leaf;
+
+    vma_insert(space, node, virt, virt + size, flags);
+
+    return GEO_OK;
+}
+
 /* Gives back every region the space had. Called by the destroy path, which owns the
  * list for as long as the space exists; nothing else may walk it after this. */
 static void vma_release_all(address_space_t *space)

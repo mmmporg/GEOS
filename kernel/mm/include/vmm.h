@@ -235,4 +235,22 @@ geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys
 #define VMM_VMA_POOL 64U
 extern uint32_t g_vma_live;
 
+/* F-050.
+ *
+ * Maps one large page: `level` 2 for 2 MiB, 3 for 1 GiB, sheet ET-08. The entry lands
+ * in the last table of the walk instead of the one below it, which is what makes the
+ * page large: one entry, no page table, and the physical address stored with twenty
+ * one or thirty low bits gone.
+ *
+ * Both addresses must be aligned to the size, and a level other than two or three is
+ * a caller bug rather than something to round. VMM_USER is refused in v1: a user page
+ * of 2 MiB would have to answer what F-053 does when it unmaps half of it.
+ *
+ * Everything else is vmm_map's contract: kernel half, non canonical, own space, a
+ * rights combination the translator rejects, and a range overlapping a region the
+ * space already has. GEO_E_NOMEM when a table frame or the region node is missing.
+ * The page is not made visible to any CPU; F-054 and F-055 own that. */
+geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t phys,
+                           page_flags_t flags, uint8_t level);
+
 #endif /* GEOS_MM_VMM_H */
