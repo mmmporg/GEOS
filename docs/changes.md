@@ -2040,3 +2040,27 @@ Contract notes:
 - `-serial file:` is added by the helper, so a call site must not pass `-serial` itself.
 - The helper writes QEMU's own output to `$cap.qemu` instead of a per-unit log, so a
   failed run is diagnosed from the capture next to it.
+
+## F-050: vmm_map_huge
+
+`vmm_map_huge(space, virt, phys, flags, level)` maps one 2 MiB page (`level` 2) or one
+1 GiB page (`level` 3) by stopping the walk one table short of where `vmm_map` writes.
+
+- The level is gated: only two and three are accepted, anything else is `GEO_E_INVAL`
+  rather than a rounded request.
+- Both `virt` and `phys` are checked against the page size, so an unaligned physical
+  frame cannot be stored with its low bits gone and map the neighbouring memory.
+- `VMM_USER` is refused in v1: a 2 MiB user page needs an unmap that can halve it, and
+  the table split for that is not written yet.
+- Pointer tables the walk builds stay plain `present | write`; a huge entry met in the
+  path is refused instead of replaced, because replacing it loses what it maps.
+- The region list records the page at its own size, so a 4 KiB mapping inside a 2 MiB
+  region is refused by the overlap probe before any table is touched.
+
+Demo `boot/asm/demo_huge.asm`, variant `HUGE_DEMO=1`. Two pages in one space cost two
+table frames -- one pointer table and one directory, the 1 GiB page sharing the pointer
+table -- against three for a single 4 KiB page, and the space gives all four frames back
+when destroyed. Read back through the direct map: `0x8000000020000083` for the 2 MiB
+entry, `0x40000081` for the 1 GiB one, `0x3` for the pointer table entry.
+
+Unit test: 11 checks, `tests/unit_test.sh F-050`, 5 s of wall clock.

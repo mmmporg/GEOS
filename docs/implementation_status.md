@@ -60,6 +60,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-047 | `vmm_destroy_space` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-047` | green |
 | F-048 | `vmm_alloc_asid` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-048` | green |
 | F-049 | `vmm_map` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-049` | green |
+| F-050 | `vmm_map_huge` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-050` | green |
 
 ## Working environment
 
@@ -170,7 +171,35 @@ call that would otherwise produce a mapping the rest of the kernel assumes canno
   fixes the size, so the layout is filled out explicitly with `pad` and `reserved` and
   asserted, rather than left to the compiler to pad silently.
 
-Not yet verified: F-050 and beyond, nothing written.
+## Notes on F-050
+
+`vmm_map_huge` is `vmm_map` with the walk stopped one level short: the entry lands in the
+table the last step would have pointed at, and the physical address is stored with
+twenty one or thirty low bits gone. Everything that makes that safe is a refusal.
+
+- The level is a gate, not a hint. Two and three are the only large pages the CPU can
+  name, and a caller asking for one or four gets `GEO_E_INVAL` rather than a rounded
+  mapping. The demo reads both refusals back.
+- Both addresses are checked against the size, not against 4 KiB. An unaligned physical
+  frame is the quiet one: the entry stores the frame with its low bits cleared, so the
+  page would map memory next to the one that was asked for and every later check would
+  agree with it.
+- `VMM_USER` is refused. A 2 MiB user page would have to answer what F-053 does when it
+  unmaps half of it, and that answer is a table split this unit does not have.
+- The tables the walk builds carry present and write only, never the huge bit: a huge
+  entry in the path is a mapping that covers more than the request does, so it is
+  refused instead of replaced. The demo reads the pointer table entry back as `0x3`.
+- What a large page is worth is the frames it does not spend. The demo maps a 2 MiB page
+  and a 1 GiB page into one space: the first costs a pointer table and a directory, the
+  second shares that pointer table and costs nothing, so two pages cost two table frames
+  against the three that a single 4 KiB page costs. Destroying the space gives all four
+  frames back, root and descriptor included.
+- The region list is the same list, at the same granularity: a 2 MiB region and a 1 GiB
+  region, and a 4 KiB request inside the first is refused by the overlap probe before the
+  walk starts. That is what makes the eventual unmap of a large page a region operation
+  rather than a table scan.
+
+Not yet verified: F-051 and beyond, nothing written.
 
 ## Notes on F-048
 
