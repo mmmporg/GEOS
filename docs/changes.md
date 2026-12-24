@@ -2290,3 +2290,52 @@ instead of pretending.
 Eight checks, one build, one run. The full suite was then run cold, from an empty build
 directory, to prove the relink did not move anything underneath the fifty three units
 before it: 497 checks, fifty four units, all green.
+## F-055, dropping a run of translations
+
+Fifty lines that mostly are not there. `vmm_invalidate` takes a base and a count and
+drops what the processor remembers of them, in the space that is in CR3 -- and the sheet
+gives it no error to report, so every way a caller can be wrong has to be absorbed
+instead of refused. An unaligned base is pulled down to the start of its page and the
+count grows by one, because the caller's first byte lives in that page and dropping it is
+what was asked. A run that walks off the end of the canonical space stops at the edge:
+the addresses past it cannot be named by any mapping, and INVPG faults on one. A base
+that is already outside the canonical space returns without touching the processor. A
+count of zero returns before anything else, and that is a real case rather than a
+shrug -- the demo below reads a stale frame to prove it does nothing.
+
+Two forms, as the sheet allows. One INVPG per page while the run is short, and past
+`VMM_INVLPG_LIMIT` -- 32 pages, a number the sheet does not name because it is a property
+of the machine and not of the interface -- one INVPCID that empties the whole tag. The
+bulk form over invalidates: translations outside the range go too. That is invisible to
+the caller, which asked for at least those pages to be dropped, and it is the reason the
+wide form is only worth taking once the range is wide, since a purge walks whatever the
+context had built up while a page by page pass touches exactly what was named.
+
+The kernel's own tag is exempt. Tag zero holds the window and the direct map, and those
+are precisely the translations whose rebuild cost is paid on every switch; purging them to
+avoid thirty two INVPG would trade a bounded handful of cycles for the whole of the
+kernel's working set. So the condition is two-fold -- a tag that is not zero and a
+processor that has PCIDs at all -- and without the second there is nothing to name, since
+with CR4.PCIDE clear bits 11:0 of CR3 are reserved and every entry lives in the untagged
+context.
+
+The demo had to make an invalidation necessary before it could observe one, so it rewrites
+a leaf behind the processor's back: the space maps a page to a frame holding
+`0x5a5a5a5a5a5a5a5a`, the demo walks its own tables through the direct map, and writes the
+frame holding `0xcafebabecafebabe` into the same slot with no word to the processor. The
+read after that returns the first tag -- `stale 0x5a5a5a5a5a5a5a5a` -- which is the
+whole point: QEMU's TCG keeps the translation it already made, and only an invalidation
+takes it away, so `fresh 0xcafebabecafebabe` after one page is the instruction working.
+
+The rest of the run is the edges. `zero 0xcafebabecafebabe` is the leaf put back and a
+count of zero asked for: the stale frame survives, which it would not if the zero path had
+fallen through to the loop. `unal 0x5a5a5a5a5a5a5a5a` is the same page named from
+`PROBE_VIRT + 0x10`, one byte inside it, and the page is dropped all the same.
+`wrap_ok`, `nc_ok` and `bulk_ok` are three calls that must not fault -- a run starting at
+`0xFFFFFFFFFFFFF000` for 4096 pages, a base at `0x0000800000000000` that no mapping can
+name, and 300 pages from the probe, which is past the limit and, on a tag zero context,
+takes the page by page path over nothing. `after` re-reads the page afterwards and finds
+it where the last invalidation left it, and `clean 0x1` is the space destroyed with no
+region node left behind.
+
+Ten checks, one build, one run.
