@@ -61,6 +61,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-048 | `vmm_alloc_asid` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-048` | green |
 | F-049 | `vmm_map` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-049` | green |
 | F-050 | `vmm_map_huge` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-050` | green |
+| F-051 | `vmm_map_mmio` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-051` | green |
 
 ## Working environment
 
@@ -199,7 +200,40 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-051 and beyond, nothing written.
+Not yet verified: F-052 and beyond, nothing written.
+
+## Notes on F-051
+
+A device page is the one mapping whose failure is silent: the register access works and
+reads a value the cache kept from a previous life. So the cache policy is not a hint the
+caller passes, it is bits this unit writes and reads back.
+
+- Two policies, and no third. Without `wc` the leaf carries PCD and PWT, which is UC by
+  the pattern table's PA3. With it, PA4 of MSR_PAT is programmed to `0x01` (write
+  combining) and the leaf carries the pattern bit with PCD and PWT clear. The demo reads
+  the MSR before and after: `0x0007040600070406` becomes `0x0007040601070406`, one byte
+  changed and the three entries the processor reset left as they were.
+- The leaves are read back the same way F-049 reads its own: `0x80000000fee0001b` for the
+  uncached BAR page, `0x80000000e0000083` for the write combining one. Present, writable,
+  no execute, and exactly one cache selector.
+- Measurement of success is not "the call returned". `MSR_PAT` is the state that makes
+  the second policy mean anything, and programming it lazily on every call is cheaper
+  than remembering whether it was done, so `pat_set_pa4_wc` writes it unconditionally.
+- A page that already has a leaf is refused rather than re-attributed. The direct map
+  covers RAM, F-045 settled the cache bits of the two device windows through
+  `set_uncached`, and a mapping that quietly changed either would alter what every other
+  unit sees through an address it already holds. The demo proves the rule twice: once on
+  its own BAR page, once on the kernel image.
+- The refusal happens before the first write. The range is walked page by page and every
+  page must be free before any table is allocated or any leaf written, so a refused call
+  leaves the tables as they were -- and an accepted one costs one pointer table, one
+  directory and one page table for the whole range, three frames for four pages.
+- The address must be in the kernel half. A supervisor leaf below `USER_ADDR_MAX` would
+  not be reachable from Ring 3 today, but it would occupy the range the heap and the
+  stack grow into, and the first unit that hands out user addresses would inherit it.
+- `g_mmio_pages` counts what this unit mapped, next to `g_vma_live` and `g_asid_live`,
+  because `vmm_state_t` is fixed at sixteen bytes by the sheet and the count does not
+  belong in a structure whose layout is promised.
 
 ## Notes on F-048
 
