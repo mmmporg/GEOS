@@ -2122,3 +2122,35 @@ not a rename; and `geo_bool_t` against the sheet's `geos_bool_t`, an ABI decisio
 Verified: `make iso` clean, F-045 to F-051 re-run green, and no occurrence of an old
 name left under `kernel/`, `boot/` or `tests/`.
 
+## F-052, a run of pages
+
+`vmm_map_range` takes the `map_request_t` of the sheet section 2.2 -- 32 bytes, four
+fields, the last word declared rather than implied -- and maps the whole run in one
+call. `pages` counts 4 KiB pages whatever the leaves end up being, and zero is refused
+first: a loop over nothing that returns `GEO_OK` is how a caller whose length never got
+set starts mapping at address zero.
+
+The size decision is per chunk. With `VMM_HUGE` in the request flags, every 2 MiB whose
+virtual and physical addresses both start on a 2 MiB boundary and that has a whole leaf
+of pages left goes through `vmm_map_huge` level two; the head and the tail that do not
+fit stay `vmm_map`, one page each. The hint is stripped before either callee sees it,
+since F-049 refuses it outright. A `VMM_USER` request ignores the hint altogether:
+F-050 will not build a user leaf in v1, and a run that is 4 KiB everywhere is a range
+the caller can reason about.
+
+Errors are the callees', unchanged, and a failure part way leaves the pages before it
+mapped. That is the honest state of the module: the undo is `vmm_unmap` (F-053), and
+writing a rollback loop here without it would be a second unmap, written quickly.
+
+The demo (`MAPRANGE_DEMO=1`) proves the boundary rather than the middle. Three pages,
+then the fourth leaf read back as zero; 512 pages becoming one entry reading
+`0x8000000000400083`; 514 pages becoming a leaf, a page table and two tail pages with
+the leaf past the run empty again; and the region list the two runs left behind -- two
+regions, the second ending at `0x602000`, which is the last byte the request asked for.
+Four refusals follow (empty run, missing request, unaligned base, the kernel's own
+space), then the frames: six above the empty machine, four of them the tables, zero net
+after destruction, and the region pool back to zero nodes.
+
+Ten checks, one build, one run: F-052 is green, and F-045 to F-052 were re-run together
+afterwards -- 82 checks, all green.
+

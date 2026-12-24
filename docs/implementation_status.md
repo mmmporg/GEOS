@@ -62,6 +62,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-049 | `vmm_map` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-049` | green |
 | F-050 | `vmm_map_huge` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-050` | green |
 | F-051 | `vmm_map_mmio` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-051` | green |
+| F-052 | `vmm_map_range` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-052` | green |
 
 ## Working environment
 
@@ -182,6 +183,31 @@ Deliberately not touched, and why:
 F-045 to F-051 were rebuilt and re-run after the rename: 7 sections, every check
 green, and no leftover of any old name remains under `kernel/`, `boot/` or `tests/`.
 
+## Notes on F-052
+
+`vmm_map_range` is the loop every loader writes by hand, with the leaf size decided per
+chunk instead of per caller. `pages` counts 4 KiB pages, so the count is the same unit
+whether the run ends up huge or not, and `pages == 0` is refused before anything else:
+a loop over nothing that returns `GEO_OK` is how a caller with an unset length starts
+mapping at address zero.
+
+The hint is `VMM_HUGE` in `flags`, and it is stripped before the callees see it. 2 MiB
+at a time when `left >= HUGE_2M / PAGE_SIZE` and both addresses sit on a 2 MiB
+boundary; the head and the tail that do not fit fall back to `vmm_map`, one page each.
+A `VMM_USER` request ignores the hint entirely, because F-050 refuses a user leaf in
+v1 and a run that is uniform 4 KiB is predictable where a mixed one is not.
+
+Errors come from the callees unchanged. A failure part way leaves the pages already
+mapped: undoing a range is F-053's, and the alternative -- a caller-side undo loop with
+no `vmm_unmap` to call -- would be a second unmap implementation written in a hurry.
+
+The demo maps three pages and reads the fourth leaf to prove the loop stopped where it
+was told, then 512 pages to get one 2 MiB leaf, then 514 to get a leaf, a page table
+and two tail pages, and checks the region list those runs left: two regions, the
+second ending on the last page requested. Four refusals (empty run, missing request,
+unaligned base, the kernel space) and the frame accounting close it: six frames total,
+four of them the runs' own tables, and zero net after the space is destroyed.
+
 ## Notes on F-049
 
 `vmm_map` is where the page tables stop being boot tables and start being a service. It
@@ -254,7 +280,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-052 and beyond, nothing written.
+Not yet verified: F-053 and beyond, nothing written.
 
 ## Notes on F-051
 
