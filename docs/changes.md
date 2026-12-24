@@ -2186,3 +2186,107 @@ when the space is destroyed, which is the point of leaving empty tables where th
 Eleven checks, one build, one run; F-045 to F-053 re-run together afterwards, 93 checks
 green.
 
+## F-054, switching address spaces
+
+The unit is four instructions long in the happy case and took ten times that much work to
+make true. `vmm_switch` takes a space, writes its root into CR3 with the tag in the low
+twelve bits, reads back what CR3 held on the way in and -- when what it is leaving carried
+a tag -- purges that tag before the switch, because a stale translation from the space we
+just abandoned is still a live entry in a TLB that is shared by everything running under
+the same root. The two obligations are in the header rather than in the code: preemption
+must be off across the write, and the space must outlive the switch. PCIDE is set in CR4
+before the first tagged root goes in, never after, or the tag bits of the write are a
+reserved-bit fault on a machine that has no PCIDs to spend them on.
+
+The demo is what found the real problem. It built, it booted, and the serial port stayed
+silent for the whole run: `-d int` showed a `#PF` with `v=0e`, `IP` inside `vmm_switch`
+and `CR2 = 0x167060`, the address of `g_kernel_desc`. The disassembly explained it.
+`vmm_init` compiled `movq $0x167060, g_kernel_space(%rip)` -- the image was linked at one
+mebibyte and built with `-mcmodel=kernel`, so every symbol had two addresses, the load
+address and the window one, and the store took the low form. `vmm_new_space` copies slot
+256 and not slot 0, so after the first process switch there was nothing at `0x167060` any
+more and `vmm_switch(g_kernel_space)` walked into an unmapped page. That was a defect of
+the kernel and not of the demo: any second process would have found it.
+
+Two ways out were argued and dropped. `-mcmodel=small` or `large` only moves the problem:
+every pointer would agree, all of them would be low, and the higher half would stop being
+where the kernel lives. Copying slot 0 into every new space would work until it does not:
+it hands each ring 3 space a mapping of physical memory including the kernel image, which
+is both the isolation the design banks on and a direct collision with the user region at
+`0x40000`. The third option was taken: link the image where it is compiled to run.
+
+`boot/linker.ld` now has two halves. The low one, starting at one mebibyte, holds
+`.boot`, `.bootrodata`, `.bootdata` and `.bootbss` -- the multiboot header, `_start`, the
+four tables, the 32 bit GDT copy and the boot stack, everything the BIOS and the 32 bit
+trampoline touch before the window exists -- and is read-only in the image. The high half
+starts at `KERNEL_VIRT_BASE` and holds `.text`, `.rodata`, `.data` and `.bss`, all four
+with `AT(ADDR(...) - KERNEL_VIRT_BASE)` load addresses, so the two `PT_LOAD` segments land
+in low memory exactly where they landed before while every symbol in the code addresses
+the window. `kernel_phys_start` and `kernel_phys_end` stay physical, which is why `pmm.c`
+and the demo that drives it did not have to change; `kernel_start` and `kernel_end` stay
+physical with them, and `kernel_virt_start` and `kernel_virt_end` were added for the
+callers that want the other view.
+
+Every assembly file that held a symbol which used to need `+ KERNEL_VIRT_BASE` lost the
+addition, and every file that held data the 32 bit half reads had to say which half it
+belongs to. `boot.asm` moved its stack and its code to the `.boot` sections. `paging.asm`
+kept the page tables in `.boot.bss`, the two `dd` lists in `.boot.rodata` and the two code
+stretches in `.boot.text`, and lost the `add rax, rcx` that used to lift `kernel_entry`
+into the window -- the jump now lands on the window symbol directly, while the `add` on
+`boot_stack_top` stays, because that stack is still low. `gdt.asm` keeps `gdt64` in
+`.data`, where the C side can reach it at the window address, and emits a second copy in
+`.boot.data` through a new `GDT_SHARED_ENTRIES` macro so the 32 bit `lgdt` has a physical
+descriptor to point at; the two descriptors follow, `boot_gdt_pointer32` holding the low
+copy and `boot_gdt_descriptor` the window one. `isr_stubs.asm` lost the same addition on
+`idt64`, `kernel_entry.asm` lost it on the kernel stack and on `tss64`, and the two demos
+that set up registers from symbol addresses lost it on theirs. Measured after the change:
+entry at `0x100018`, `kernel_phys_start` at `0x100000`, `kernel_phys_end` at `0x169080`,
+`kernel_virt_start` at `0xffffffff80100000`, `gdt64` at `0xffffffff80130198`, `boot_gdt32`
+at `0x102000`, `boot_pml4` at `0x107000`, `idt64` at `0xffffffff80132000`, and two load
+segments, the low one readable and the high one readable, writable and executable, with
+the high one loading at `0x111000`.
+
+The relink broke the harness in three systematic places, none of them the kernel's fault.
+The monitor command `xp` reads physical memory only, and every symbol the tests asked for
+had moved into the window, so seventy call sites had to become `x`, which walks the page
+tables: at an identity address the answer is the same, at a window address it is the only
+one that exists. `objdump --start-address` takes a decimal number, `$((0x$sym))` on a
+value above two to the sixty third gives a negative one and objdump refuses it, so nine
+sites became an explicit `--start-address=0x$sym --stop-address=0x...`. And objdump no
+longer pads sixteen digit addresses with a leading space, which is what the `^ ` filter
+under every disassembly was matching on, so nine filters became `^[0-9a-f]+:`.
+
+Four assertions were reading through the old addresses too. F-021 subtracted two symbols
+with `printf '%d'`, which overflows, and now subtracts the hex strings directly. F-023
+looked for a positive displacement into a struct the compiler reaches with a negative
+one, and now checks the offset inside the page. F-033 asked for a displacement ending in
+`34`, which is what the low form looked like, and now masks the displacement with 4095,
+which is what the window form means. F-018 polled a marker through `x` while the boot was
+still loading its tables and read `Cannot access memory`, then took that for a value: it
+now polls the physical address through `xp`, which is answerable at any time, and waits
+for the exact marker instead of for anything non-zero.
+
+Two real defects came out of the same regression. `signature_is_rsdp` in the ACPI driver
+compared against a `static const char want[8]`, and gcc folded the loop into a displacement
+computed as "window object plus index minus the direct map base" in 32 bits, which
+overflowed and produced the non-canonical address `0xffff7fff80131040` and a `#GP`. It is
+eight character constants now, with a comment saying why it cannot be an array. The same
+file grew `ACPI_PHYS_LIMIT`, one gibibyte, because the direct map covers no more: the
+signature test, both ends of `acpi_parse_rsdp` and every entry of `find_table` refuse an
+address above it with `GEO_E_INVAL`, which turns a caller passing a kernel pointer into a
+clean refusal instead of a page fault -- and the demo now passes physical addresses, as
+the contract always said it should.
+
+The demo itself prints sixteen keys. `status 0x0` for the switch to a fresh space,
+`pcid 0x0 pcide 0x0 pge 0x0` from the CPU, `asid 0x1`, `root_ok 0x1`, `tag_ok 0x1` on the
+root read back out of CR3, `probe 0x5a5a5a5a5a5a5a5a` for a page that exists only in the
+new space, `shared 0x1` and `kback 0x1` for the kernel slots that survive the switch and
+for coming home, `m1 0x0 u1 0x0 m2 0x0` for a mapping the kernel can make and ring 3
+cannot, `stale 0xcafebabecafebabe` for a page written behind the back of a space and
+`clean 0x1` for the purge that fixes it. The tagged path is not exercised: no CPU model
+QEMU's TCG offers reports PCID, including `max`, so the demo reports zero and says so
+instead of pretending.
+
+Eight checks, one build, one run. The full suite was then run cold, from an empty build
+directory, to prove the relink did not move anything underneath the fifty three units
+before it: 497 checks, fifty four units, all green.
