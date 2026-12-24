@@ -8,6 +8,8 @@
 ; names, so an accepting parser is distinguishable from one that returns success
 ; unconditionally.
 
+%include "boot/asm/mem.inc"
+
     global demo_acpi_run
     global demo_acpi_report
 
@@ -98,7 +100,9 @@ demo_acpi_run:
     mov byte [rdi + 7], ' '
     mov byte [rdi + 15], 2          ; revision: everything below is 2.0 shape
     mov dword [rdi + 20], 36        ; length of the pointer itself
-    mov rax, fake_xsdt
+    mov rax, fake_xsdt              ; the structure records physical addresses, and
+    mov rcx, KERNEL_VIRT_BASE       ; every symbol here is a window address now
+    sub rax, rcx
     mov [rdi + 24], rax             ; the 64-bit root table
     mov dword [rdi + 16], 0x0BAD0000 ; a 32-bit root that must not be chosen
 
@@ -127,8 +131,9 @@ demo_acpi_run:
     and eax, 0xFF
     mov [rdi + 9], al
 
-    mov rdi, fake_rsdp              ; the physical address: the image is linked at
-                                    ; its load address, so the symbol value is one
+    mov rdi, fake_rsdp              ; the parser takes a physical address: the image
+    mov rcx, KERNEL_VIRT_BASE       ; is linked in the window, so the symbol minus
+    sub rdi, rcx                    ; that base is where the bytes really are
     call acpi_parse_rsdp
     movsxd rax, eax
     mov [rel demo_acpi_report + 64], rax
@@ -144,6 +149,8 @@ demo_acpi_run:
     call acpi_entry_size
     mov [rel demo_acpi_report + 104], rax
     mov rax, fake_xsdt
+    mov rcx, KERNEL_VIRT_BASE
+    sub rax, rcx
     mov [rel demo_acpi_report + 112], rax
 
     ; ---- and the two sums are both load bearing ----
@@ -153,6 +160,8 @@ demo_acpi_run:
     ; at byte twenty.
     xor byte [rel fake_rsdp + 8], 0xFF
     mov rdi, fake_rsdp
+    mov rcx, KERNEL_VIRT_BASE
+    sub rdi, rcx
     call acpi_parse_rsdp
     movsxd rax, eax
     mov [rel demo_acpi_report + 120], rax
@@ -160,6 +169,8 @@ demo_acpi_run:
 
     xor byte [rel fake_rsdp + 32], 0xFF
     mov rdi, fake_rsdp
+    mov rcx, KERNEL_VIRT_BASE
+    sub rdi, rcx
     call acpi_parse_rsdp
     movsxd rax, eax
     mov [rel demo_acpi_report + 128], rax

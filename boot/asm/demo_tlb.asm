@@ -50,7 +50,7 @@ demo_tlb_run:
     mov [rel tlb_stale_read], rax
 
     ; the entry is rewritten in place, only the frame changes, the flags stay
-    lea rdx, [rel boot_pd_identity]
+    mov rdx, boot_pd_identity
     mov rcx, [rdx + PROBE_PDE]
     mov [rel tlb_pde_saved], rcx
     and rcx, 0xFFF
@@ -70,7 +70,7 @@ demo_tlb_run:
     mov [rel tlb_post_flush_read], rax
 
     ; everything back the way it was found
-    lea rdx, [rel boot_pd_identity]
+    mov rdx, boot_pd_identity
     mov rax, [rel tlb_pde_saved]
     mov [rdx + PROBE_PDE], rax
     xor edi, edi

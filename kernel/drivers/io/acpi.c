@@ -24,6 +24,14 @@
 #define ACPI_BIOS_START   0x00000000000E0000ULL
 #define ACPI_BIOS_END     0x0000000000100000ULL
 
+/* One gibibyte: the boot tables map that much below DIRECT_MAP_BASE and nothing
+ * above it, so every address this file reads has to be under it. The check is not
+ * about trusting the firmware twice -- it is about a caller handing in something
+ * that is not a physical address at all, a kernel pointer for instance. Adding the
+ * direct map base to one of those gives a non canonical address, and the first read
+ * of it would be a page fault where the contract promises a status code. */
+#define ACPI_PHYS_LIMIT   0x40000000ULL
+
 /* the pointer is 36 bytes; anything claiming to be longer than a page and shorter
  * than its own header is not a table */
 #define ACPI_RSDP_MIN_LEN 36U
@@ -60,13 +68,21 @@ static uint32_t sum_bytes(uint64_t phys, uint32_t length)
 
 static int signature_is_rsdp(uint64_t phys)
 {
-    static const char want[8] = { 'R', 'S', 'D', ' ', 'P', 'T', 'R', ' ' };
+    if (phys >= ACPI_PHYS_LIMIT) {
+        return 0;
+    }
+    /* Compared against character constants rather than a static array on purpose. The
+     * bytes are read through the direct map and the array would live in the kernel
+     * window, and gcc folds "window object + i" minus "direct map base" into one 32-bit
+     * displacement when it unrolls the loop: the two windows are a terabyte apart in the
+     * low end of that difference, so the fold silently wraps and the comparison reads
+     * nothing that exists. Two constants and eight compares cannot be folded wrongly. */
     volatile const uint8_t *p = acpi_bytes(phys);
 
-    for (uint32_t i = 0; i < 8; i++) {
-        if (p[i] != (uint8_t)want[i]) {
-            return 0;
-        }
+    if (p[0] != (uint8_t)'R' || p[1] != (uint8_t)'S' || p[2] != (uint8_t)'D' ||
+        p[3] != (uint8_t)' ' || p[4] != (uint8_t)'P' || p[5] != (uint8_t)'T' ||
+        p[6] != (uint8_t)'R' || p[7] != (uint8_t)' ') {
+        return 0;
     }
     return 1;
 }
@@ -106,7 +122,7 @@ geos_status_t acpi_parse_rsdp(uint64_t rsdp_phys)
     g_acpi_revision = 0;
     g_acpi_xsdt = 0;
 
-    if (rsdp_phys == 0 || !signature_is_rsdp(rsdp_phys)) {
+    if (rsdp_phys == 0 || rsdp_phys >= ACPI_PHYS_LIMIT || !signature_is_rsdp(rsdp_phys)) {
         return GEO_E_INVAL;
     }
 
@@ -149,7 +165,7 @@ geos_status_t acpi_parse_rsdp(uint64_t rsdp_phys)
         root = rsdt;
     }
 
-    if (root == 0) {
+    if (root == 0 || root >= ACPI_PHYS_LIMIT) {
         return GEO_E_INVAL;
     }
 
@@ -200,7 +216,7 @@ static uint64_t find_table(const char sig[4])
 
     for (uint32_t i = 0; i < g_acpi_entries; i++) {
         uint64_t phys = root_entry(i, g_acpi_entry_size);
-        if (phys == 0) {
+        if (phys == 0 || phys >= ACPI_PHYS_LIMIT) {
             continue;
         }
 

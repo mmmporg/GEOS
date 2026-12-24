@@ -1118,6 +1118,88 @@ geos_status_t vmm_unmap(address_space_t *space, virt_addr_t virt, uint64_t pages
     return GEO_OK;
 }
 
+/* ---- F-054, loading a space ------------------------------------------------ */
+
+/* PCIDE is the one CR4 bit this unit owns, and the order below is not cosmetic: bits
+ * 11:0 of CR3 are reserved while PCIDE is clear, so a tag written before the bit is set
+ * is a #GP on the mov itself rather than a translation nobody uses. Setting the bit is
+ * done once and never undone -- a space loaded without its tag would be a second
+ * untagged context sharing translations with the kernel's own, which is the one thing
+ * the tag exists to prevent.
+ *
+ * The current CR3 is stripped of its tag first. The boot path leaves zero there, and
+ * this function has not written anything yet the first time it runs, but the strip is a
+ * register read and a conditional write, and a CPU that took an exception out of this
+ * path over an assumption is not a bug worth the two instructions it saves. */
+static geo_bool_t pcid_in_use(void)
+{
+    uint64_t cr4;
+
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+
+    if ((cr4 & CR4_PCIDE) != 0U) {
+        return GEO_TRUE;
+    }
+
+    if ((g_vmm.cpu_features & VMM_CPU_PCID) == 0U) {
+        return GEO_FALSE;
+    }
+
+    uint64_t cr3 = read_cr3();
+
+    if ((cr3 & CR3_PCID_MASK) != 0U) {
+        write_cr3(cr3 & CR3_ADDR_MASK);
+    }
+
+    cr4 |= CR4_PCIDE;
+    __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+
+    return GEO_TRUE;
+}
+
+void vmm_switch(address_space_t *space)
+{
+    GEOS_ASSERT(space != 0);
+
+    geo_bool_t pcid = pcid_in_use();
+    uint64_t want = space->root_phys & CR3_ADDR_MASK;
+
+    if (pcid != GEO_FALSE) {
+        want |= (uint64_t)space->asid;
+    }
+
+    uint64_t have = read_cr3();
+
+    /* A write is a serialising instruction, and with tags in service it is also a
+     * decision about which translations stay. Asking for the space that is already
+     * loaded is therefore nothing to do, twice over: the tag comparison covers the
+     * address, and the untagged case masks off bits a #GP would object to. */
+    uint64_t now = (pcid != GEO_FALSE) ? have : (have & CR3_ADDR_MASK);
+
+    if (now == want) {
+        return;
+    }
+
+    /* The space being left, when it is a tagged one and not this same space: its
+     * entries have to go, because its tables may be changed while it is away and F-053
+     * only invalidates the space that is loaded. That is the price of the tag, and the
+     * invariant it buys is what makes the rest of the file's rule true -- no
+     * translations exist under a tag that is not in CR3.
+     *
+     * Tag zero is left alone. It is the kernel's, it is the one context every switch
+     * returns to, and keeping its entries is exactly what the kernel window and the
+     * direct map need in order not to be rebuilt on every switch. */
+    if (pcid != GEO_FALSE) {
+        asid_t leaving = (asid_t)(have & CR3_PCID_MASK);
+
+        if ((have & CR3_ADDR_MASK) != 0U && leaving != 0U && leaving != space->asid) {
+            flush_tlb(leaving);
+        }
+    }
+
+    write_cr3(want);
+}
+
 /* F-051. PA4 of the pattern table, which is the one entry this kernel owns: the
  * processor resets PA0..PA3 to WB, WT, UC- and UC, and the leaves that name those keep
  * naming them through PCD and PWT. Programming it on every call is cheaper than

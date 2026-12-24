@@ -184,6 +184,9 @@ extern demo_maprange_run
 %ifdef UNMAP_DEMO
 extern demo_unmap_run
 %endif
+%ifdef VSPACE_DEMO
+extern demo_vspace_run
+%endif
 
 section .text
 kernel_entry:
@@ -198,11 +201,10 @@ kernel_entry:
     ; conventional memory made by _start, not the one GRUB2 left
     mov [rel kernel_boot_info], rdi
 
-    ; the boot loader stack is abandoned for the kernel stack of the image, its
-    ; alias keeps the pointer canonical, the alignment is the SysV one
+    ; the boot loader stack is abandoned for the kernel stack of the image. Its
+    ; symbol is already a window address, so no adjustment is needed before it can
+    ; be used. The alignment is the SysV one
     mov rax, kernel_stack_top
-    mov rcx, KERNEL_VIRT_BASE
-    add rax, rcx
     mov rsp, rax
     and rsp, -16
     xor rbp, rbp
@@ -226,8 +228,6 @@ kernel_entry:
     mov rdi, gdt64 + 0x28
     mov word [rdi], 0x0067
     mov rax, tss64
-    mov rcx, KERNEL_VIRT_BASE
-    add rax, rcx
     mov [rdi + 2], ax
     shr rax, 16
     mov [rdi + 4], al
@@ -455,6 +455,10 @@ kernel_entry:
 %ifdef UNMAP_DEMO
     ; test build only: unmap runs of pages and check what is left
     call demo_unmap_run
+%endif
+%ifdef VSPACE_DEMO
+    ; test build only: load address spaces into CR3 and check what survives
+    call demo_vspace_run
 %endif
 
     mov rdi, rbx

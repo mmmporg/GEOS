@@ -52,8 +52,6 @@ section .text
 bits 64
 demo_syscall_run:
     sub rsp, 8        ; rsp must be 16-byte aligned at every call: the ABI sets it at entry + 8
-    ; r15 keeps the kernel window base across every macro below
-    mov r15, KERNEL_VIRT_BASE
 
     ; U/S must be set on the whole path, PML4 then PDPT then PDE, otherwise the
     ; CPU stops at the first level that denies it. Only one 2 MiB page is opened,
@@ -65,11 +63,10 @@ demo_syscall_run:
     invlpg [rax]
 
     ; single CPU, so a single cpu_local. It lives in .bss of this file and the
-    ; syscall gate reaches it through GS only
+    ; syscall gate reaches it through GS only. Both symbols are window addresses,
+    ; the link put them there, so r15 is not added to them
     mov rax, demo_cpu_local
-    add rax, r15
     mov rdx, demo_kernel_stack_top
-    add rdx, r15
     mov [rax + CPU_KERNEL_RSP], rdx
     mov [rax + CPU_SELF], rax
 
@@ -88,7 +85,6 @@ demo_syscall_run:
     WRMSR64 0xC0000081, rax
 
     mov rax, syscall_entry_asm
-    add rax, r15
     WRMSR64 0xC0000082, rax
 
     ; IF and DF are cleared on entry: the gate must not run with the user flags
@@ -103,7 +99,6 @@ demo_syscall_run:
 
     ; the CPL 3 stub is copied into the page that was just opened
     mov rsi, demo_user_stub_start
-    add rsi, r15
     mov rdi, USER_PAGE_ADDR
     mov rcx, demo_user_stub_len
     cld

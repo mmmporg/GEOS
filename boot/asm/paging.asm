@@ -40,7 +40,10 @@ PD_IOAPIC    equ 502                 ; (0xFEC00000 >> 21) & 0x1ff
 PT_IOAPIC    equ 0
 IOAPIC_PHYS  equ 0xFEC00000
 
-section .bss
+; the four level tables, in a .boot section: build_page_tables runs with paging still
+; off, so it can only name them by their physical address, and the .boot sections are
+; linked at it
+section .boot.bss
 align 4096
 global boot_pml4
 global boot_pdpt_identity
@@ -63,7 +66,7 @@ boot_pd_apic:       resb 4096
 boot_pt_apic:       resb 4096
 boot_pt_ioapic:     resb 4096
 
-section .rodata
+section .boot.rodata
 align 4
 top_table_list:
     dd boot_pml4, boot_pdpt_identity, boot_pdpt_direct, boot_pdpt_kernel
@@ -71,7 +74,7 @@ top_table_list:
 pd_table_list:
     dd boot_pd_identity, boot_pd_direct, boot_pd_kernel
 
-section .text
+section .boot.text
 bits 32
 global build_page_tables
 build_page_tables:
@@ -168,7 +171,7 @@ CR4_PAE          equ 1 << 5
 CR0_WP           equ 1 << 16
 CR0_PG           equ 1 << 31
 
-section .text
+section .boot.text
 bits 32
 extern boot_stack_top
 extern boot_gdt_pointer32
@@ -225,10 +228,11 @@ long_mode_entry:
     mov rsp, rax
     mov rbp, rsp
 
-    ; and the code itself moves to the alias, the identity map served its purpose
+    ; and the code itself moves on to kernel_entry, which the link already placed in
+    ; the window: any symbol of the image is a window address now, so the value needs
+    ; no adjustment, only a jump
     ; kernel_entry belongs to F-006 and owns the kernel stack from here on
     mov rax, kernel_entry
-    add rax, rcx
     jmp rax
 
 section .note.GNU-stack noalloc noexec nowrite progbits

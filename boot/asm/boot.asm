@@ -31,15 +31,17 @@ align 8
     dd 8
 mb2_header_end:
 
-; temporary boot stack, the stack GRUB2 leaves behind is not owned by the kernel
-section .bss
+; temporary boot stack, the stack GRUB2 leaves behind is not owned by the kernel.
+; It is in a .boot section because _start uses it before paging: the only address that
+; exists then is the physical one, and the .boot sections are linked at it.
+section .boot.bss
 align 16
 global boot_stack_top
 boot_stack_bottom:
     resb BOOT_STACK_SIZE
 boot_stack_top:
 
-section .text
+section .boot.text
 bits 32
 extern build_page_tables
 extern enable_long_mode

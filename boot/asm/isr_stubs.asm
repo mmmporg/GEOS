@@ -21,12 +21,12 @@ global idt64_end
 
 section .rodata
 align 8
-; ten byte descriptor, the idtr_t layout of the reference sheet, loaded through
-; the higher half alias
+; ten byte descriptor, the idtr_t layout of the reference sheet. The table is linked
+; in the window, so the base is the symbol itself, and every space carries that window
 global boot_idt_descriptor
 boot_idt_descriptor:
     dw idt64_end - idt64 - 1
-    dq idt64 + KERNEL_VIRT_BASE
+    dq idt64
 
 section .text
 bits 64

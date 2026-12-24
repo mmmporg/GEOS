@@ -354,4 +354,29 @@ page_flags_t entry_to_flags(page_entry_t entry);
  * region and the node pool is exhausted, decided before a single entry is cleared. */
 geos_status_t vmm_unmap(address_space_t *space, virt_addr_t virt, uint64_t pages);
 
+/* F-054.
+ *
+ * Loads a space: CR3 becomes its root, plus its tag in the low twelve bits where the
+ * processor has PCIDs. The kernel's own space is a space like any other here, with the
+ * tag zero the allocator never hands out, so switching back to the kernel is this same
+ * call and not a special case.
+ *
+ * Two things the caller owns, and neither is checked. Preemption must be off, because
+ * between the CR3 write and the first instruction fetched through it the stack the
+ * caller is running on has to be one the new space maps -- for a space built by
+ * vmm_new_space that is the kernel window, which every space shares, but a caller that
+ * switches from a handler has to have thought about it. And the space must outlive the
+ * call, since CR3 will name it until something else does.
+ *
+ * PCID is enabled here, once, the first time a switch finds the processor reports it.
+ * With tags in service the non global entries of a space survive its being switched
+ * out, which is the whole point of the feature -- and also the reason this function
+ * purges the tag it is leaving. A space whose tables are changed while it is not the
+ * one in CR3 cannot invalidate anything (F-053 only invalidates the active space), so
+ * the invariant that makes that safe is kept here: a tagged space left behind has no
+ * translations by the time the next one is loaded. The kernel's own tag is zero and is
+ * never purged, which is what keeps the kernel window and the direct map warm across
+ * every switch without marking their leaves global. */
+void vmm_switch(address_space_t *space);
+
 #endif /* GEOS_MM_VMM_H */
