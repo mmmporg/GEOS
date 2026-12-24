@@ -178,6 +178,9 @@ extern demo_huge_run
 %ifdef MMIO_DEMO
 extern demo_mmio_run
 %endif
+%ifdef MAPRANGE_DEMO
+extern demo_maprange_run
+%endif
 
 section .text
 kernel_entry:
@@ -441,6 +444,10 @@ kernel_entry:
 %ifdef MMIO_DEMO
     ; test build only: map device memory with both cache policies
     call demo_mmio_run
+%endif
+%ifdef MAPRANGE_DEMO
+    ; test build only: map runs of pages and refuse the bad requests
+    call demo_maprange_run
 %endif
 
     mov rdi, rbx

@@ -6580,6 +6580,146 @@ unit_f051() {
     fi
 }
 
+unit_f052() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_map_range" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-052 vmm_map_range is not a published function with a body"
+        return
+    fi
+    pass "F-052 vmm_map_range is published"
+
+    # the empty request is a gate before anything else, and the run has to reach both
+    # leaf sizes: the 2 MiB step is the only thing that tells this loop from vmm_map's
+    # caller written out by hand
+    local dis
+    dis=$(objdump -d --disassemble=vmm_map_range "$ELF" 2>/dev/null)
+
+    if printf '%s' "$dis" | grep -qE 'test +%ebx,%ebx' \
+       && printf '%s' "$dis" | grep -qE 'call +[0-9a-f]+ <vmm_map>' \
+       && printf '%s' "$dis" | grep -qE 'call +[0-9a-f]+ <vmm_map_huge>' \
+       && printf '%s' "$dis" | grep -qE 'add +\$0x200000,'; then
+        pass "F-052 the body gates on the count and walks both leaf sizes"
+    else
+        fail "F-052 the body does not refuse an empty run or does not step by 2 MiB"
+    fi
+
+    local demo=build/maprange_demo
+    wipe "$demo"
+    if ! make MAPRANGE_DEMO=1 BUILD="$demo" iso > "$BUILD/f052_build.log" 2>&1; then
+        fail "F-052 demo image did not build, see $BUILD/f052_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f052.txt"
+    # the demo's last line is "clean", so the run stops the moment it lands
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-052 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status small leaf0 leaf1 leaf2 leaf3 regions1 huge leafh mixed
+    local leafm0 leafm1 leafm2 leafm3 regions2 last_s last_e
+    local zero null unaligned kernel frames map_frames net vma_live clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    small=$(f small)
+    leaf0=$(f leaf0)
+    leaf1=$(f leaf1)
+    leaf2=$(f leaf2)
+    leaf3=$(f leaf3)
+    regions1=$(f regions1)
+    huge=$(f huge)
+    leafh=$(f leafh)
+    mixed=$(f mixed)
+    leafm0=$(f leafm0)
+    leafm1=$(f leafm1)
+    leafm2=$(f leafm2)
+    leafm3=$(f leafm3)
+    regions2=$(f regions2)
+    last_s=$(awk '$1 == "last" { print $2 }' "$ser")
+    last_e=$(awk '$1 == "last" { print $3 }' "$ser")
+    zero=$(f zero)
+    null=$(f null)
+    unaligned=$(f unaligned)
+    kernel=$(f kernel)
+    frames=$(f frames)
+    map_frames=$(f map_frames)
+    net=$(f net)
+    vma_live=$(f vma_live)
+    clean=$(f clean)
+
+    # three pages, and the fourth must be untouched: a loop that runs one page long is
+    # the classic range bug and it is invisible one page earlier
+    if [ "$status" = "0x0" ] && [ "$small" = "0x0" ] \
+       && [ "$leaf0" = "0x8000000000200003" ] && [ "$leaf1" = "0x8000000000201003" ] \
+       && [ "$leaf2" = "0x8000000000202003" ] && [ "$leaf3" = "0x0" ]; then
+        pass "F-052 three pages are mapped and the page past the run stays empty"
+    else
+        fail "F-052 status ${status:-nothing}, small ${small:-nothing}, leaves ${leaf0:-nothing} ${leaf1:-nothing} ${leaf2:-nothing}, past ${leaf3:-nothing}"
+    fi
+
+    # one right set of rights over the three pages is one region, not three
+    if [ "$regions1" = "0x1" ]; then
+        pass "F-052 the three pages merge into one region"
+    else
+        fail "F-052 ${regions1:-nothing} regions after three pages"
+    fi
+
+    # 512 pages with the hint: one 2 MiB leaf, present, writable, huge, no execute
+    if [ "$huge" = "0x0" ] && [ "$leafh" = "0x8000000000400083" ]; then
+        pass "F-052 512 pages become a single 2 MiB leaf"
+    else
+        fail "F-052 huge ${huge:-nothing}, leaf ${leafh:-nothing}"
+    fi
+
+    # 514 pages: the first 512 a leaf, the last two a page table, and nothing past them
+    if [ "$mixed" = "0x0" ] && [ "$leafm0" = "0x8000000000600083" ] \
+       && [ "$leafm1" = "0x8000000000800003" ] && [ "$leafm2" = "0x8000000000801003" ] \
+       && [ "$leafm3" = "0x0" ]; then
+        pass "F-052 a run of 514 pages maps one leaf and two tail pages"
+    else
+        fail "F-052 mixed ${mixed:-nothing}, leaves ${leafm0:-nothing} ${leafm1:-nothing} ${leafm2:-nothing}, past ${leafm3:-nothing}"
+    fi
+
+    # the tail has the same rights as the leaf, so the second run joined the first and
+    # the region ends on the last page the request asked for
+    if [ "$regions2" = "0x2" ] && [ "$last_s" = "0x200000" ] && [ "$last_e" = "0x602000" ]; then
+        pass "F-052 the run continued the region before it and ended on its last page"
+    else
+        fail "F-052 ${regions2:-nothing} regions, last ${last_s:-nothing}-${last_e:-nothing}"
+    fi
+
+    if [ "$zero" = "0xffffffffffffffff" ] && [ "$null" = "0xffffffffffffffff" ] \
+       && [ "$unaligned" = "0xffffffffffffffff" ] && [ "$kernel" = "0xffffffffffffffff" ]; then
+        pass "F-052 an empty run, a missing request, an unaligned base and the kernel space are refused"
+    else
+        fail "F-052 refusals ${zero:-nothing} ${null:-nothing} ${unaligned:-nothing} ${kernel:-nothing}"
+    fi
+
+    # the space and its descriptor, then the four tables the three runs built: two page
+    # tables of their own, the pointer table and the directory they share
+    if [ "$frames" = "0x6" ] && [ "$map_frames" = "0x4" ] && [ "$net" = "0x0" ]; then
+        pass "F-052 the runs cost four table frames and destroying gives them all back"
+    else
+        fail "F-052 frames ${frames:-nothing}, runs alone ${map_frames:-nothing}, net ${net:-nothing}"
+    fi
+
+    if [ "$vma_live" = "0x0" ] && [ "$clean" = "0x1" ]; then
+        pass "F-052 the region nodes go back to the pool"
+    else
+        fail "F-052 live regions ${vma_live:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6632,7 +6772,8 @@ case "${1:-all}" in
     F-049|f049) unit_f049 ;;
     F-050|f050) unit_f050 ;;
     F-051|f051) unit_f051 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051 ;;
+    F-052|f052) unit_f052 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

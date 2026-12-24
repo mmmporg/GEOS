@@ -515,6 +515,11 @@ void vmm_destroy_space(address_space_t *space)
 /* ---- F-049, mapping one page ------------------------------------------------ */
 
 /* the sheet fixes vma_t at 40 bytes and this file is where that is checked */
+_Static_assert(sizeof(map_request_t) == 32, "map_request_t is 32 bytes");
+_Static_assert(__builtin_offsetof(map_request_t, virt) == 0, "virt first");
+_Static_assert(__builtin_offsetof(map_request_t, phys) == 8, "phys at 8");
+_Static_assert(__builtin_offsetof(map_request_t, pages) == 16, "pages at 16");
+_Static_assert(__builtin_offsetof(map_request_t, flags) == 20, "flags at 20");
 _Static_assert(sizeof(vma_t) == 40, "vma_t is 40 bytes");
 _Static_assert(__builtin_offsetof(vma_t, start) == 0, "start first");
 _Static_assert(__builtin_offsetof(vma_t, end) == 8, "end at 8");
@@ -893,6 +898,64 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
     table[slot] = (page_entry_t)phys | leaf;
 
     vma_insert(space, node, virt, virt + size, flags);
+
+    return GEO_OK;
+}
+
+/* ---- F-052, a run of pages ------------------------------------------------ */
+
+geos_status_t vmm_map_range(address_space_t *space, const map_request_t *req)
+{
+    if (req == 0) {
+        return GEO_E_INVAL;
+    }
+
+    /* the sheet refuses an empty request, and it is right to: a loop over zero pages
+     * that returns GEO_OK hides the caller that never set the length */
+    if (req->pages == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    /* the hint is for this function alone. F-049 refuses it outright, because a level
+     * byte arriving on the 4 KiB path would mean two calls claiming the same leaf */
+    page_flags_t flags = req->flags & ~(page_flags_t)VMM_HUGE;
+    geo_bool_t huge_ok = ((req->flags & VMM_HUGE) != 0U && (req->flags & VMM_USER) == 0U)
+                             ? GEO_TRUE
+                             : GEO_FALSE;
+    uint64_t per_leaf = HUGE_2M / PAGE_SIZE;
+
+    virt_addr_t virt = req->virt;
+    phys_addr_t phys = req->phys;
+    uint64_t left = req->pages;
+
+    while (left > 0U) {
+        /* 2 MiB at a time when both sides sit on that boundary and a whole leaf is
+         * left: a huge page for all but the last page of a run would be a range whose
+         * tail the caller cannot reason about */
+        if (huge_ok != GEO_FALSE && left >= per_leaf &&
+            ((virt | phys) & (HUGE_2M - 1ULL)) == 0U) {
+            geos_status_t status = vmm_map_huge(space, virt, phys, flags, 2U);
+
+            if (status != GEO_OK) {
+                return status;
+            }
+
+            virt += HUGE_2M;
+            phys += HUGE_2M;
+            left -= per_leaf;
+            continue;
+        }
+
+        geos_status_t status = vmm_map(space, virt, phys, flags);
+
+        if (status != GEO_OK) {
+            return status;
+        }
+
+        virt += PAGE_SIZE;
+        phys += PAGE_SIZE;
+        left--;
+    }
 
     return GEO_OK;
 }

@@ -135,6 +135,18 @@ typedef struct address_space {
     uint32_t lock;           /* one byte owned at a time by a CPU */
 } address_space_t;
 
+/* A run of pages to map, sheet section 2.2: the parameter of F-052, so that a
+ * caller with a range does not have to walk it page by page. The sheet fixes the size
+ * at 32 bytes; the four fields it lists take 24, so the last word is declared rather
+ * than left to the compiler, the same way vma_t carries its own. */
+typedef struct {
+    virt_addr_t virt;     /* first virtual page, 4 KiB aligned */
+    phys_addr_t phys;     /* first physical page, 4 KiB aligned */
+    uint32_t pages;       /* how many 4 KiB pages; zero is refused */
+    page_flags_t flags;   /* VMM_HUGE asks for large leaves where the run allows */
+    uint64_t reserved;    /* the sheet's 32 bytes, declared rather than implied */
+} map_request_t;
+
 /* Unique state of the VMM. Read by the units above; written once, here. */
 typedef struct {
     uint64_t pml4_phys;    /* root of the adopted tables, as CR3 held it */
@@ -293,5 +305,24 @@ geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo
 
 /* device pages mapped with an explicit cache policy, published for the demo */
 extern uint32_t g_mmio_pages;
+
+/* F-052.
+ *
+ * Maps a run of pages in one call, which is the loop every loader would write by hand
+ * plus the choice of leaf size. `pages` counts 4 KiB pages and zero is refused: a
+ * request that maps nothing is a caller bug, not an empty range.
+ *
+ * With VMM_HUGE in `flags` the aligned part of the run goes through F-050: every
+ * 2 MiB whose virtual and physical addresses both start on a 2 MiB boundary becomes
+ * one leaf, and a head or tail that does not fit stays 4 KiB. Without the hint the
+ * whole run is vmm_map, one page at a time. A VMM_USER request ignores the hint,
+ * because F-050 refuses a user leaf in v1 and a run that is half huge and half not is
+ * worse than one that is uniform.
+ *
+ * Errors are the two callees': GEO_E_INVAL for a bad argument or a region already
+ * there, GEO_E_NOMEM for a missing table frame or region node. The pages mapped before
+ * a failure stay mapped -- undoing them is F-053's job, and a caller that wants all or
+ * nothing maps a scratch space first. */
+geos_status_t vmm_map_range(address_space_t *space, const map_request_t *req);
 
 #endif /* GEOS_MM_VMM_H */
