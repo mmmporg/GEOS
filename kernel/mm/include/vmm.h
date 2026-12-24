@@ -325,4 +325,33 @@ extern uint32_t g_mmio_pages;
  * nothing maps a scratch space first. */
 geos_status_t vmm_map_range(address_space_t *space, const map_request_t *req);
 
+/* Sheet section 4, the other direction: what a leaf says it allows. VMM_HUGE is not
+ * here, it is a request and not an entry bit, and a page that is not present
+ * translates to zero, which is what makes "is this mapped" a single call.
+ *
+ * MMIO and WC do not survive the round trip: a write combining leaf names entry four of
+ * the pattern table, and a leaf that sets neither cache bit may be either uncached
+ * device memory or plain memory the caller asked for. A caller that needs to know kept
+ * the request it mapped with. */
+page_flags_t entry_to_flags(page_entry_t entry);
+
+/* F-053.
+ *
+ * Unmaps `pages` 4 KiB pages, sheet section 5.3: the entries go to zero, the region
+ * list shrinks to match, and a space that is the one in CR3 drops its translations as
+ * it goes. Exactly the inverse of F-052's loop, with the same unit of count.
+ *
+ * Everything is checked before anything is written: an unaligned base, a range that
+ * runs past USER_ADDR_MAX, the kernel's own space, and the kernel half are GEO_E_INVAL
+ * as they are for a mapping. A page that is not mapped is GEO_E_FAULT and leaves the
+ * run untouched -- a partial unmap of a range that was never fully there would leave
+ * the caller with a region it cannot name.
+ *
+ * A page that sits under a 2 MiB leaf is refused: clearing the leaf would unmap 511
+ * pages the caller did not ask about, and splitting it is a walk this unit does not do.
+ * The tables stay with the space even when they become empty; a later mapping reuses
+ * them and F-047 collects them with the space. GEO_E_NOMEM only when the run splits a
+ * region and the node pool is exhausted, decided before a single entry is cleared. */
+geos_status_t vmm_unmap(address_space_t *space, virt_addr_t virt, uint64_t pages);
+
 #endif /* GEOS_MM_VMM_H */

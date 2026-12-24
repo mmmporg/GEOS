@@ -181,6 +181,9 @@ extern demo_mmio_run
 %ifdef MAPRANGE_DEMO
 extern demo_maprange_run
 %endif
+%ifdef UNMAP_DEMO
+extern demo_unmap_run
+%endif
 
 section .text
 kernel_entry:
@@ -448,6 +451,10 @@ kernel_entry:
 %ifdef MAPRANGE_DEMO
     ; test build only: map runs of pages and refuse the bad requests
     call demo_maprange_run
+%endif
+%ifdef UNMAP_DEMO
+    ; test build only: unmap runs of pages and check what is left
+    call demo_unmap_run
 %endif
 
     mov rdi, rbx

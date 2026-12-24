@@ -6720,6 +6720,157 @@ unit_f052() {
     fi
 }
 
+unit_f053() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_unmap" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-053 vmm_unmap is not a published function with a body"
+        return
+    fi
+    pass "F-053 vmm_unmap is published"
+
+    # the sheet puts entry_to_flags in section 4 and says F-053 is the caller, so it has
+    # to exist as a function of its own and not be folded into the loop
+    local inv
+    inv=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "entry_to_flags" { print $2, $3, $4; exit }')
+    if [ -n "$inv" ] && [ "$(printf '%s' "$inv" | awk '{ print $3 }')" = "FUNC" ] \
+       && [ "$(printf '%s' "$inv" | awk '{ print $2 }')" -ne 0 ]; then
+        pass "F-053 entry_to_flags is published"
+    else
+        fail "F-053 the inverse translation is not a published function"
+    fi
+
+    # clearing an entry is not enough: the space in CR3 has to lose the translation, the
+    # page has to be found by a walk first, and a page that is not there is the sheet's
+    # GEO_E_FAULT and not one of the argument errors. walk_leaf is inlined here, so the
+    # evidence of the walk is its index shift, not a call
+    local dis
+    dis=$(objdump -d --disassemble=vmm_unmap "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -qE 'invlpg' \
+       && printf '%s' "$dis" | grep -qE 'shr +\$0x24,' \
+       && printf '%s' "$dis" | grep -qE 'mov +\$0xfffffffd,%eax'; then
+        pass "F-053 the body walks the leaf, returns the fault and drops the translation"
+    else
+        fail "F-053 the body does not invalidate, does not walk or does not return the fault"
+    fi
+
+    local demo=build/unmap_demo
+    wipe "$demo"
+    if ! make UNMAP_DEMO=1 BUILD="$demo" iso > "$BUILD/f053_build.log" 2>&1; then
+        fail "F-053 demo image did not build, see $BUILD/f053_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f053.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-053 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status flags flags_absent mid nodes1 r1s r1e r2s r2e leaf_mid leaf_after
+    local head nodes2 h1_start tail nodes3 t1s t1e last nodes4
+    local zero fault own unaligned frames net vma_live clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    flags=$(f flags)
+    flags_absent=$(f flags_absent)
+    mid=$(f mid)
+    nodes1=$(f nodes1)
+    r1s=$(awk '$1 == "r1" { print $2 }' "$ser")
+    r1e=$(awk '$1 == "r1" { print $3 }' "$ser")
+    r2s=$(awk '$1 == "r2" { print $2 }' "$ser")
+    r2e=$(awk '$1 == "r2" { print $3 }' "$ser")
+    leaf_mid=$(f leaf_mid)
+    leaf_after=$(f leaf_after)
+    head=$(f head)
+    nodes2=$(f nodes2)
+    h1_start=$(f h1_start)
+    tail=$(f tail)
+    nodes3=$(f nodes3)
+    t1s=$(awk '$1 == "t1" { print $2 }' "$ser")
+    t1e=$(awk '$1 == "t1" { print $3 }' "$ser")
+    last=$(f last)
+    nodes4=$(f nodes4)
+    zero=$(f zero)
+    fault=$(f fault)
+    own=$(f own)
+    unaligned=$(f unaligned)
+    frames=$(f frames)
+    net=$(f net)
+    vma_live=$(f vma_live)
+    clean=$(f clean)
+
+    # the inverse translation: present, writable and not executable is read and write;
+    # an entry that is not present is no rights at all
+    if [ "$status" = "0x0" ] && [ "$flags" = "0x3" ] && [ "$flags_absent" = "0x0" ]; then
+        pass "F-053 entry_to_flags reads a leaf back and reports nothing for an empty one"
+    else
+        fail "F-053 status ${status:-nothing}, flags ${flags:-nothing}, absent ${flags_absent:-nothing}"
+    fi
+
+    # a run cut out of the middle: the region becomes two, the pages are gone and the
+    # one past the cut is still mapped
+    if [ "$mid" = "0x0" ] && [ "$nodes1" = "0x2" ] \
+       && [ "$r1s" = "0x10000" ] && [ "$r1e" = "0x12000" ] \
+       && [ "$r2s" = "0x14000" ] && [ "$r2e" = "0x18000" ] \
+       && [ "$leaf_mid" = "0x0" ] && [ "$leaf_after" = "0x8000000000204003" ]; then
+        pass "F-053 a run cut from the middle splits the region and clears only its pages"
+    else
+        fail "F-053 mid ${mid:-nothing}, ${nodes1:-nothing} nodes, ${r1s:-nothing}-${r1e:-nothing} ${r2s:-nothing}-${r2e:-nothing}, leaves ${leaf_mid:-nothing} ${leaf_after:-nothing}"
+    fi
+
+    if [ "$head" = "0x0" ] && [ "$nodes2" = "0x2" ] && [ "$h1_start" = "0x11000" ]; then
+        pass "F-053 a page cut from the head moves the start of the region"
+    else
+        fail "F-053 head ${head:-nothing}, ${nodes2:-nothing} nodes, first at ${h1_start:-nothing}"
+    fi
+
+    if [ "$tail" = "0x0" ] && [ "$nodes3" = "0x1" ] \
+       && [ "$t1s" = "0x11000" ] && [ "$t1e" = "0x12000" ]; then
+        pass "F-053 a run covering a whole region removes it and leaves the other"
+    else
+        fail "F-053 tail ${tail:-nothing}, ${nodes3:-nothing} nodes, ${t1s:-nothing}-${t1e:-nothing}"
+    fi
+
+    if [ "$last" = "0x0" ] && [ "$nodes4" = "0x0" ]; then
+        pass "F-053 the last page takes the last region with it"
+    else
+        fail "F-053 last ${last:-nothing}, ${nodes4:-nothing} nodes left"
+    fi
+
+    # the sheet's own error is the fault, and it is distinguishable from the argument
+    # errors of the rest of the file: -3 against -1
+    if [ "$zero" = "0xffffffffffffffff" ] && [ "$fault" = "0xfffffffffffffffd" ] \
+       && [ "$own" = "0xffffffffffffffff" ] && [ "$unaligned" = "0xffffffffffffffff" ]; then
+        pass "F-053 an empty run, a page not mapped, the kernel space and an unaligned base are refused"
+    else
+        fail "F-053 refusals ${zero:-nothing} ${fault:-nothing} ${own:-nothing} ${unaligned:-nothing}"
+    fi
+
+    # five frames: the space, its descriptor and the three tables the mapping built.
+    # Unmapping keeps them, which is why the count is unchanged by the cuts, and
+    # destroying the space is what gives them back
+    if [ "$frames" = "0x5" ] && [ "$net" = "0x0" ]; then
+        pass "F-053 unmapping keeps the tables with the space and destroying gives them back"
+    else
+        fail "F-053 frames ${frames:-nothing}, net ${net:-nothing}"
+    fi
+
+    if [ "$vma_live" = "0x0" ] && [ "$clean" = "0x1" ]; then
+        pass "F-053 the region nodes go back to the pool"
+    else
+        fail "F-053 live regions ${vma_live:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6773,7 +6924,8 @@ case "${1:-all}" in
     F-050|f050) unit_f050 ;;
     F-051|f051) unit_f051 ;;
     F-052|f052) unit_f052 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052 ;;
+    F-053|f053) unit_f053 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

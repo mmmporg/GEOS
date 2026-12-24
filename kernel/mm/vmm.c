@@ -625,6 +625,32 @@ page_entry_t vmm_flags_to_entry(page_flags_t flags)
     return entry;
 }
 
+/* Sheet section 4. The inverse of vmm_flags_to_entry, for F-053 and for anyone
+ * reading a leaf back: what this entry allows, in the vocabulary the callers use. */
+page_flags_t entry_to_flags(page_entry_t entry)
+{
+    if ((entry & PG_PRESENT) == 0U) {
+        return 0U;
+    }
+
+    page_flags_t flags = VMM_READ;
+
+    if ((entry & PG_RW) != 0U) {
+        flags |= VMM_WRITE;
+    }
+    if ((entry & PG_USER) != 0U) {
+        flags |= VMM_USER;
+    }
+    if ((entry & PG_GLOBAL) != 0U) {
+        flags |= VMM_GLOBAL;
+    }
+    if ((entry & PG_NX) == 0U) {
+        flags |= VMM_EXEC;
+    }
+
+    return flags;
+}
+
 /* Fails when [start, end) touches a region that already exists. Touching means
  * overlapping, not adjoining: a neighbour with the same rights is what a range
  * mapping produces, and that merges instead of failing. */
@@ -686,6 +712,55 @@ static void vma_insert(address_space_t *space, vma_t *node, virt_addr_t start,
         space->vma_list = node;
     } else {
         prev->next = node;
+    }
+}
+
+/* Cuts [start, end) out of the region list. `spare` is the node a run that sits
+ * inside one region needs for the right half, taken before any entry was cleared so
+ * that a full pool cannot leave the tables and the list disagreeing. */
+static void vma_trim(address_space_t *space, virt_addr_t start, virt_addr_t end, vma_t *spare)
+{
+    vma_t *prev = 0;
+    vma_t *node = space->vma_list;
+
+    while (node != 0 && node->start < end) {
+        vma_t *next = node->next;
+
+        if (node->end <= start) {
+            prev = node;
+            node = next;
+            continue;
+        }
+
+        if (node->start >= start && node->end <= end) {
+            /* the whole region goes */
+            if (prev == 0) {
+                space->vma_list = next;
+            } else {
+                prev->next = next;
+            }
+            vma_release(node);
+        } else if (node->start < start && node->end > end) {
+            /* the run sits inside one region: it keeps the left, spare takes the right */
+            spare->start = end;
+            spare->end = node->end;
+            spare->flags = node->flags;
+            spare->pad = 0U;
+            spare->reserved = 0U;
+            spare->next = next;
+
+            node->end = start;
+            node->next = spare;
+            prev = spare;
+        } else if (node->start < start) {
+            node->end = start;
+            prev = node;
+        } else {
+            node->start = end;
+            prev = node;
+        }
+
+        node = next;
     }
 }
 
@@ -956,6 +1031,89 @@ geos_status_t vmm_map_range(address_space_t *space, const map_request_t *req)
         phys += PAGE_SIZE;
         left--;
     }
+
+    return GEO_OK;
+}
+
+/* ---- F-053, unmapping a run ----------------------------------------------- */
+
+geos_status_t vmm_unmap(address_space_t *space, virt_addr_t virt, uint64_t pages)
+{
+    if (is_own_space(space) != GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    if (pages == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if ((virt & (PAGE_SIZE - 1ULL)) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (is_canonical(virt) == GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    /* the kernel half holds the direct map and the image; no caller unmaps those */
+    if (virt > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    uint64_t len = pages * PAGE_SIZE;
+
+    if (virt + len < virt || (virt + len - 1ULL) > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    /* pass one: every page has to be there, and none may sit under a large leaf */
+    for (uint64_t p = 0U; p < pages; p++) {
+        int is_huge = 0;
+        uint64_t *leaf = walk_leaf(space->root_phys, virt + p * PAGE_SIZE, &is_huge);
+
+        if (leaf == 0 || (*leaf & PG_PRESENT) == 0U) {
+            return GEO_E_FAULT;
+        }
+
+        if (is_huge != 0) {
+            return GEO_E_INVAL;
+        }
+    }
+
+    /* and a run that starts and ends inside one region needs a node for the right
+     * half, taken here so that the tables are not cleared before the pool says no */
+    vma_t *spare = 0;
+
+    for (vma_t *node = space->vma_list; node != 0; node = node->next) {
+        if (node->start < virt && node->end > virt + len) {
+            spare = vma_alloc();
+
+            if (spare == 0) {
+                return GEO_E_NOMEM;
+            }
+            break;
+        }
+    }
+
+    /* pass two: the entries. The tables stay with the space even when they end up
+     * empty: a later mapping reuses them and F-047 collects them */
+    geo_bool_t active = (space->root_phys == CR3_ADDR(read_cr3())) ? GEO_TRUE : GEO_FALSE;
+
+    for (uint64_t p = 0U; p < pages; p++) {
+        virt_addr_t at = virt + p * PAGE_SIZE;
+        int is_huge = 0;
+        uint64_t *leaf = walk_leaf(space->root_phys, at, &is_huge);
+
+        *leaf = 0U;
+
+        /* only the space in CR3 has translations to drop. Another space's entries are
+         * read fresh the first time its tables are the ones in use */
+        if (active != GEO_FALSE) {
+            __asm__ volatile ("invlpg (%0)" : : "r"(at) : "memory");
+        }
+    }
+
+    vma_trim(space, virt, virt + len, spare);
 
     return GEO_OK;
 }
