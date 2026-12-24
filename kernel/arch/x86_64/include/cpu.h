@@ -27,6 +27,12 @@
 #define MSR_TSC            0x00000010U  /* F-032: the counter the deadline is in */
 #define MSR_GS_BASE        0xC0000101U  /* GS segment base, Ring 0 through swapgs */
 #define MSR_KERNEL_GS_BASE 0xC0000102U  /* the other half, exchanged by swapgs */
+#define MSR_PAT            0x00000277U  /* F-051: the pattern table, PA4 for write combining */
+
+/* The pattern table indexes memory types eight at a time, PA0 to PA7, each one byte
+ * of the MSR. Only the entry this kernel programs is here; the rest keep the values
+ * the processor reset them to, which are the Intel defaults (WB, WT, UC-, UC). */
+#define PAT_WC             0x01U        /* write combining, sheet ET-06 */
 
 /* F-019 needs these two to arm GS. Both are privileged: a wrmsr outside Ring 0
  * is a #GP, and an rdmsr of an unimplemented number is one too, so nothing here

@@ -25,6 +25,8 @@
 
 vmm_state_t g_vmm;
 
+uint32_t g_mmio_pages;
+
 /* the two device pages this unit knows about by address; F-051 maps the rest, from
  * the ACPI tables, and will call the same helper */
 #define VMM_LAPIC_PHYS  0xFEE00000ULL
@@ -872,6 +874,114 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
     table[slot] = (page_entry_t)phys | leaf;
 
     vma_insert(space, node, virt, virt + size, flags);
+
+    return GEO_OK;
+}
+
+/* F-051. PA4 of the pattern table, which is the one entry this kernel owns: the
+ * processor resets PA0..PA3 to WB, WT, UC- and UC, and the leaves that name those keep
+ * naming them through PCD and PWT. Programming it on every call is cheaper than
+ * remembering whether it was done, and the write is idempotent. */
+static void pat_set_pa4_wc(void)
+{
+    uint64_t pat = msr_read(MSR_PAT);
+
+    pat &= ~(0xFFULL << 32);
+    pat |= ((uint64_t)PAT_WC) << 32;
+
+    msr_write(MSR_PAT, pat);
+}
+
+geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo_bool_t wc)
+{
+    if (len == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if ((virt & (PAGE_SIZE - 1ULL)) != 0U || (phys & (PAGE_SIZE - 1ULL)) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (is_canonical(virt) == GEO_FALSE) {
+        return GEO_E_INVAL;
+    }
+
+    /* device memory is reached through the kernel half, never through an address a
+     * process could name: the leaf is supervisor only, and a user half mapping would
+     * put a BAR below USER_ADDR_MAX where the next unit that grows the heap runs */
+    if (virt <= USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    if (len - 1ULL > (UINT64_MAX - virt) || len - 1ULL > (UINT64_MAX - phys)) {
+        return GEO_E_INVAL;
+    }
+
+    uint64_t pages = (len + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+
+    page_entry_t leaf = VMM_PTE_PRESENT | VMM_PTE_WRITE | VMM_PTE_NX;
+
+    if (wc != GEO_FALSE) {
+        leaf |= VMM_PTE_PAT;
+    } else {
+        leaf |= VMM_PTE_PCD | VMM_PTE_PWT;
+    }
+
+    /* every page is checked before the first one is written, so a refusal leaves the
+     * tables as they were and half a device is never mapped */
+    for (uint64_t i = 0U; i < pages; i++) {
+        if (walk_leaf(g_vmm.pml4_phys, virt + i * PAGE_SIZE, 0) != 0) {
+            return GEO_E_INVAL;
+        }
+    }
+
+    if (wc != GEO_FALSE) {
+        pat_set_pa4_wc();
+    }
+
+    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+
+    uint64_t *table = table_at(g_vmm.pml4_phys);
+
+    for (uint64_t i = 0U; i < pages; i++) {
+        uint64_t at = virt + i * PAGE_SIZE;
+
+        table = table_at(g_vmm.pml4_phys);
+
+        for (int level = 39; level > 12; level -= 9) {
+            uint64_t index = (at >> level) & (VMM_ENTRIES - 1ULL);
+            page_entry_t entry = table[index];
+
+            if ((entry & VMM_PTE_PRESENT) == 0U) {
+                phys_addr_t frame = pmm_alloc_frame();
+
+                if (frame == 0U) {
+                    return GEO_E_NOMEM;
+                }
+
+                uint64_t *fresh = table_at(frame);
+
+                for (uint64_t n = 0U; n < VMM_ENTRIES; n++) {
+                    fresh[n] = 0U;
+                }
+
+                table[index] = (page_entry_t)frame | link;
+                table = fresh;
+            } else {
+                /* the pages were checked above, so a large entry here covers something
+                 * the check could not see: a mapping this call must not split */
+                if ((entry & VMM_PTE_HUGE) != 0U) {
+                    return GEO_E_INVAL;
+                }
+
+                table = table_at(entry & VMM_PTE_ADDR);
+            }
+        }
+
+        table[(at >> 12) & (VMM_ENTRIES - 1ULL)] = (page_entry_t)(phys + i * PAGE_SIZE) | leaf;
+    }
+
+    g_mmio_pages += (uint32_t)pages;
 
     return GEO_OK;
 }

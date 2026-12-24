@@ -6464,6 +6464,122 @@ unit_f050() {
     fi
 }
 
+unit_f051() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_map_mmio" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-051 vmm_map_mmio is not a published function with a body"
+        return
+    fi
+    pass "F-051 vmm_map_mmio is published"
+
+    # both addresses aligned against one mask, a kernel half gate, and the pattern table
+    local dis
+    dis=$(objdump -d --disassemble=vmm_map_mmio "$ELF" 2>/dev/null)
+
+    if printf '%s' "$dis" | grep -qE 'test +\$0xfff,%eax' \
+       && printf '%s' "$dis" | grep -qE 'shr +\$0x2f,%rax' \
+       && printf '%s' "$dis" | grep -qE 'mov +\$0x277,%edi'; then
+        pass "F-051 the alignment gate, the kernel half gate and MSR_PAT are in the body"
+    else
+        fail "F-051 the function does not gate alignment, the kernel half and the pattern table"
+    fi
+
+    local demo=build/mmio_demo
+    wipe "$demo"
+    if ! make MMIO_DEMO=1 BUILD="$demo" iso > "$BUILD/f051_build.log" 2>&1; then
+        fail "F-051 demo image did not build, see $BUILD/f051_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f051.txt"
+    qemu_until "$ser" '^leaf_after ' 60 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-051 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status uc wc leaf_uc leaf_wc pat_before pat_after
+    local len_zero misv misp user noncanon again image
+    local frames pages leaf_after
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    uc=$(f uc)
+    wc=$(f wc)
+    leaf_uc=$(f leaf_uc)
+    leaf_wc=$(f leaf_wc)
+    pat_before=$(f pat_before)
+    pat_after=$(f pat_after)
+    len_zero=$(f len_zero)
+    misv=$(f misaligned_v)
+    misp=$(f misaligned_p)
+    user=$(f user_half)
+    noncanon=$(f noncanon)
+    again=$(f again)
+    image=$(f image)
+    frames=$(f frames)
+    pages=$(f mmio_pages)
+    leaf_after=$(f leaf_after)
+
+    if [ "$status" = "0x0" ] && [ "$uc" = "0x0" ] && [ "$wc" = "0x0" ]; then
+        pass "F-051 an uncached range and a write combining page are mapped without an error"
+    else
+        fail "F-051 status ${status:-nothing}, uc ${uc:-nothing}, wc ${wc:-nothing}"
+    fi
+
+    # uncached: PCD and PWT, no pattern bit, no execute
+    if [ "$leaf_uc" = "0x80000000fee0001b" ]; then
+        pass "F-051 an uncached device page carries PCD and PWT and nothing else"
+    else
+        fail "F-051 the uncached entry reads ${leaf_uc:-nothing}"
+    fi
+
+    # write combining: the pattern bit, and neither PCD nor PWT
+    if [ "$leaf_wc" = "0x80000000e0000083" ]; then
+        pass "F-051 a write combining page carries the pattern bit and not PCD or PWT"
+    else
+        fail "F-051 the write combining entry reads ${leaf_wc:-nothing}"
+    fi
+
+    # PA0..PA3 are what the processor reset them to; only PA4 moves, from write back
+    # 0x06 to write combining 0x01
+    if [ "$pat_before" = "0x7040600070406" ] && [ "$pat_after" = "0x7040100070406" ]; then
+        pass "F-051 the pattern table moves PA4 from write back to write combining and leaves the rest"
+    else
+        fail "F-051 the pattern table read ${pat_before:-nothing} then ${pat_after:-nothing}"
+    fi
+
+    if [ "$len_zero" = "0xffffffffffffffff" ] && [ "$misv" = "0xffffffffffffffff" ] \
+       && [ "$misp" = "0xffffffffffffffff" ] && [ "$user" = "0xffffffffffffffff" ] \
+       && [ "$noncanon" = "0xffffffffffffffff" ] && [ "$again" = "0xffffffffffffffff" ] \
+       && [ "$image" = "0xffffffffffffffff" ]; then
+        pass "F-051 zero length, misaligned, user half, non canonical, already mapped and the image are refused"
+    else
+        fail "F-051 refusals ${len_zero:-nothing} ${misv:-nothing} ${misp:-nothing} ${user:-nothing} ${noncanon:-nothing} ${again:-nothing} ${image:-nothing}"
+    fi
+
+    if [ -n "$leaf_uc" ] && [ "$leaf_after" = "$leaf_uc" ]; then
+        pass "F-051 the refused calls leave the device page untouched"
+    else
+        fail "F-051 a refused call rewrote the entry, ${leaf_uc:-nothing} became ${leaf_after:-nothing}"
+    fi
+
+    # one pointer table, one directory and one page table for the slot, four pages
+    # spread over them
+    if [ "$frames" = "0x3" ] && [ "$pages" = "0x4" ]; then
+        pass "F-051 four device pages cost three table frames"
+    else
+        fail "F-051 frames ${frames:-nothing}, counted pages ${pages:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -6515,7 +6631,8 @@ case "${1:-all}" in
     F-048|f048) unit_f048 ;;
     F-049|f049) unit_f049 ;;
     F-050|f050) unit_f050 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050 ;;
+    F-051|f051) unit_f051 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

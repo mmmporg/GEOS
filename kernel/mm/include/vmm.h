@@ -45,6 +45,12 @@
 #define VMM_PTE_GLOBAL   (1ULL << 8)
 #define VMM_PTE_ADDR     0x000FFFFFFFFFF000ULL
 
+/* the pattern table selector, the same bit the huge flag uses one level up: in a 4 KiB
+ * leaf it picks PA4 of the pattern table instead of the memory type PCD and PWT name.
+ * v1 sets it only on the leaves vmm_map_mmio builds, where nothing can read it as a
+ * huge marker */
+#define VMM_PTE_PAT      (1ULL << 7)
+
 /* no execute is the one entry bit above the address: bit 63 set means the page may
  * not be fetched from, which is the default this kernel wants for anything that is
  * not code */
@@ -252,5 +258,27 @@ extern uint32_t g_vma_live;
  * The page is not made visible to any CPU; F-054 and F-055 own that. */
 geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t phys,
                            page_flags_t flags, uint8_t level);
+
+/* F-051.
+ *
+ * Maps device memory into the kernel's own tables: `len` bytes of `phys` at `virt`,
+ * page by page, with the cache behaviour sheet ET-06 asks for. Without `wc` the pages
+ * are uncached, PCD and PWT both set; with it they are write combining, which is PA4
+ * of the pattern table, so the call programs MSR_PAT entry four to PAT_WC and sets the
+ * pattern bit in each leaf. The entry is never user accessible and never executable.
+ *
+ * Refused with GEO_E_INVAL, before any table is written: a zero length, an unaligned
+ * address on either side, a non canonical or user half address, a range that wraps, and
+ * a page that already has a leaf. That last one is the important refusal: the direct
+ * map covers memory, vmm_init settled the cache bits of the two device windows, and a
+ * mapping that quietly re-attributed either of them would change what every other unit
+ * sees through an address it already holds.
+ *
+ * GEO_E_NOMEM when a table frame is not available. Tables built by a failed call stay
+ * with the kernel, as they do for vmm_map: a later call reuses them. */
+geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo_bool_t wc);
+
+/* device pages mapped with an explicit cache policy, published for the demo */
+extern uint32_t g_mmio_pages;
 
 #endif /* GEOS_MM_VMM_H */
