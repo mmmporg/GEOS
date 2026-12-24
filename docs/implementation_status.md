@@ -63,6 +63,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-050 | `vmm_map_huge` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-050` | green |
 | F-051 | `vmm_map_mmio` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-051` | green |
 | F-052 | `vmm_map_range` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-052` | green |
+| F-053 | `vmm_unmap` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-053` | green |
 
 ## Working environment
 
@@ -208,6 +209,39 @@ second ending on the last page requested. Four refusals (empty run, missing requ
 unaligned base, the kernel space) and the frame accounting close it: six frames total,
 four of them the runs' own tables, and zero net after the space is destroyed.
 
+## Notes on F-053
+
+`vmm_unmap` is F-052's inverse with the same unit of count, and it is written as two
+passes on purpose. The first walks every page: a page that is not there stops the call
+with `GEO_E_FAULT` and nothing is written, because a range half unmapped leaves the
+caller holding a region it can no longer name. A page sitting under a 2 MiB leaf stops
+it too: clearing the leaf would unmap 511 pages nobody asked about, splitting it is a
+walk this unit does not have, and v1 only builds large leaves for the kernel's own
+mappings, which are not a process's to unmap.
+
+The second pass clears the entries and, if the space is the one in CR3, drops each
+translation as it goes. Tables stay with the space even when they end up empty -- a
+later mapping reuses them and F-047 collects them, which is why the demo's frame count
+does not move when eight pages are unmapped and returns to zero only at destruction.
+
+The region list is cut by `vma_trim`, which handles the four shapes a run can have
+against a sorted list: whole regions removed, a head trimmed, a tail trimmed, and a run
+that sits inside one region -- the only case that needs a node, taken from the pool
+*before* the first entry is cleared so that a full pool cannot leave the tables and the
+list disagreeing.
+
+`entry_to_flags` (§4) arrived with it, as the sheet's ordering rule asks: the inverse of
+`vmm_flags_to_entry`, present means `VMM_READ`, and the no execute bit absent means
+`VMM_EXEC`. It deliberately does not recover `VMM_MMIO` or `VMM_WC`: a write combining
+leaf names entry four of the pattern table, and a leaf with neither cache bit may be
+either, so a caller that needs to know kept the request it mapped with.
+
+The demo maps eight pages as one run, cuts two out of the middle (two regions), one off
+the head (the first region starts at `0x11000`), four off the tail (one region left) and
+finally the last one (no regions), reading the leaf and the list after each cut. Then
+the refusals, where the sheet's `GEO_E_FAULT` (-3) has to be distinguishable from the
+argument errors (-1) of the rest of the file.
+
 ## Notes on F-049
 
 `vmm_map` is where the page tables stop being boot tables and start being a service. It
@@ -280,7 +314,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-053 and beyond, nothing written.
+Not yet verified: F-054 and beyond, nothing written.
 
 ## Notes on F-051
 

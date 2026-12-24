@@ -2154,3 +2154,35 @@ after destruction, and the region pool back to zero nodes.
 Ten checks, one build, one run: F-052 is green, and F-045 to F-052 were re-run together
 afterwards -- 82 checks, all green.
 
+## F-053, unmapping a run
+
+The inverse of F-052, in two passes. The first walks every page in the request: a page
+that is not there returns `GEO_E_FAULT` with nothing written, because a range half
+unmapped leaves the caller holding a region it cannot name, and a page under a 2 MiB
+leaf returns `GEO_E_INVAL` -- clearing the leaf would unmap 511 pages nobody asked
+about, and splitting it is a walk this unit does not do. The second pass clears the
+entries, drops the translation of each page when the space is the one in CR3, and cuts
+the range out of the region list.
+
+`vma_trim` is the list half: whole regions removed, a head trimmed, a tail trimmed, and
+a run that sits inside one region, which is the only shape that needs a node. That node
+comes from the pool before the first entry is cleared, so a full pool cannot leave the
+tables and the list disagreeing.
+
+`entry_to_flags` came with it, as section 4 and the ordering rule of section 8 ask:
+present is `VMM_READ`, no no-execute bit is `VMM_EXEC`, and a not present entry is no
+rights at all -- which is what makes "is this mapped" one call. `VMM_MMIO` and `VMM_WC`
+are not recoverable from the bits and the comment says so instead of guessing.
+
+The demo maps eight pages as one run and then cuts them apart: two from the middle
+(`mid 0x0`, `nodes1 0x2`, `r1 0x10000 0x12000`, `r2 0x14000 0x18000`, the leaf at
+`0x12000` zero and the one at `0x14000` still `0x8000000000204003`), one off the head
+(`h1_start 0x11000`), four off the tail (`nodes3 0x1`, `t1 0x11000 0x12000`) and the
+last page (`nodes4 0x0`). The refusals separate the sheet's fault from the file's
+argument errors: `zero` and `own` and `unaligned` are `-1`, `fault` is
+`0xfffffffffffffffd`. The frames stay at five through all of it and return to zero only
+when the space is destroyed, which is the point of leaving empty tables where they are.
+
+Eleven checks, one build, one run; F-045 to F-053 re-run together afterwards, 93 checks
+green.
+
