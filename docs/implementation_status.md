@@ -128,6 +128,60 @@ Per unit, wall clock: F-018 60 s to 3 s, F-039 250 s to 2 s, F-049 122 s to 2 s.
 `python3` dependency is optional: without it the two checksum tests compare against
 recorded constants instead of recomputing them from the generator.
 
+## Notes on the naming alignment
+
+Everything in the paging path now carries the name the reference sheet gives it, and
+the sheet was re-read in full (§0 to §8) before this pass rather than consulted line
+by line: the point of the pass was to find the names no unit had needed yet, which a
+targeted read does not show.
+
+Renamed, `kernel/mm/include/vmm.h`, `kernel/mm/vmm.c`, `boot/asm/demo_asid.asm` and
+one `readelf` in the harness:
+
+| was | is | where the sheet says it |
+| :--- | :--- | :--- |
+| `VMM_PTE_PRESENT/WRITE/USER/PWT/PCD/ACCESSED/DIRTY/HUGE/GLOBAL` | `PG_PRESENT/RW/USER/PWT/PCD/ACCESSED/DIRTY/HUGE/GLOBAL` | §3.3 |
+| `VMM_PTE_ADDR` | `PG_ADDR_MASK` | §3.3 |
+| `VMM_PTE_PAT` | `PG_PAT` | §3.3 |
+| `VMM_PTE_NX` | `PG_NX` | §3.3 |
+| `VMM_ENTRIES` | `PML4E_COUNT` | §3.3 |
+| `VMM_DIRECT_BASE` | `DIRECT_MAP_BASE` | §3.3 |
+| `VMM_KERNEL_BASE` | `KERNEL_BASE` | §3.3 |
+| `table_at` | `phys_to_virt` | §4 |
+| `g_asid_next` | `g_next_asid` | §7 |
+
+Added because the sheet names them and the code was writing the value out instead:
+`HUGE_2M` and `HUGE_1G` (§3.3), now what `vmm_map_huge` uses for its size and its
+alignment mask instead of two shifts, with a static assertion tying each to the bit
+the walk shifts by; and `PG_PAT_PDE`, the same selector at bit 12 in a huge leaf,
+declared so the file says both halves of the rule.
+
+`g_kernel_space` (§7) now exists: `vmm_init` fills one static `address_space_t` with
+the tables it adopted, tag zero, reference one, and publishes the pointer. Nothing
+about the kernel's space was a lie before — every check compared `root_phys` — but a
+caller had to reconstruct which space it was holding. `is_own_space` tests the
+descriptor first now, and the two root comparisons stay behind it for a null space
+and for one whose root was never set.
+
+Deliberately not touched, and why:
+
+- `MSR_EFER`, `MSR_STAR`, `MSR_LSTAR`, `MSR_FMASK`, `MSR_FS_BASE`, `MSR_TSC_AUX`
+  (§3.4) and the `PAT_WB/WT/UC_MINUS/UC` values: `cpu.h` holds only the registers a
+  unit actually reads or writes, and `syscall_init` (F-082) is what brings the first
+  four. Adding them now would be a definition nothing calls, which that header
+  argues against in its own first comment.
+- `VEC_*` (§3.5): the vectors in use are literals inside demos, and the naming
+  belongs to `lapic.h`/`isr_dispatch.h` when the first driver allocates a vector.
+- `PAGE_SIZE`, already `4096ULL` in `pmm.h` and already the sheet's value.
+- `lapic.c`, `ioapic.c` and `acpi.c` each `#define DIRECT_MAP_BASE` locally. They were
+  spelling it the sheet's way before this pass; the three copies are what the day a
+  shared memory-map header appears will remove, not this rename.
+- `geo_bool_t` (`abi/types.h`) against the sheet's `geos_bool_t`: an ABI name, decided
+  with `abi/` and not with the memory unit.
+
+F-045 to F-051 were rebuilt and re-run after the rename: 7 sections, every check
+green, and no leftover of any old name remains under `kernel/`, `boot/` or `tests/`.
+
 ## Notes on F-049
 
 `vmm_map` is where the page tables stop being boot tables and start being a service. It

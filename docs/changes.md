@@ -2088,3 +2088,37 @@ when destroyed. Read back through the direct map: `0x8000000020000083` for the 2
 entry, `0x40000081` for the 1 GiB one, `0x3` for the pointer table entry.
 
 Unit test: 11 checks, `tests/unit_test.sh F-050`, 5 s of wall clock.
+## Naming alignment with the reference sheet
+
+The sheet was read in full, §0 to §8, before this pass instead of at the two or three
+lines a unit needs, because the point was to find the names no unit had reached yet.
+What came out of it was a rename with no logic behind it, plus two definitions the
+sheet has and the code had been writing out by hand.
+
+Renamed: the page table bits `VMM_PTE_*` to `PG_PRESENT`, `PG_RW`, `PG_USER`,
+`PG_PWT`, `PG_PCD`, `PG_ACCESSED`, `PG_DIRTY`, `PG_HUGE`, `PG_GLOBAL`, `PG_PAT`,
+`PG_NX` and `PG_ADDR_MASK`; `VMM_ENTRIES` to `PML4E_COUNT`; `VMM_DIRECT_BASE` and
+`VMM_KERNEL_BASE` to `DIRECT_MAP_BASE` and `KERNEL_BASE`; the walk helper `table_at`
+to `phys_to_virt`, which is the name §4 gives the translation it performs; the tag
+counter `g_asid_next` to `g_next_asid` (§7). Four files plus one `readelf` in the
+harness, 106 occurrences, nothing else moved.
+
+Added: `HUGE_2M` and `HUGE_1G` (§3.3), now the source of the size and the alignment
+mask in `vmm_map_huge` where two shifts stood, with a static assertion tying each to
+the bit the walk shifts by; `PG_PAT_PDE`, the same pattern selector at bit 12 of a
+huge leaf, which the sheet states in the same row as `PG_PAT`; and `g_kernel_space`
+(§7), the address space the kernel itself runs on, filled by `vmm_init` from the
+tables it adopted with tag zero and reference one. `is_own_space` tests the
+descriptor before the root comparisons it had, so the one place that decides "this is
+the kernel's space, refuse" now says so in one word.
+
+Not renamed on purpose: the `MSR_*` numbers and `PAT_*` values that only `syscall_init`
+(F-082) and the pattern table path use, `cpu.h` holding a register only once a unit
+reads it; the `VEC_*` table, a driver's business; `PAGE_SIZE`, already the sheet's
+value in `pmm.h`; the three `DIRECT_MAP_BASE` copies inside `lapic.c`, `ioapic.c` and
+`acpi.c`, which were already spelled that way and want one shared memory-map header,
+not a rename; and `geo_bool_t` against the sheet's `geos_bool_t`, an ABI decision.
+
+Verified: `make iso` clean, F-045 to F-051 re-run green, and no occurrence of an old
+name left under `kernel/`, `boot/` or `tests/`.
+
