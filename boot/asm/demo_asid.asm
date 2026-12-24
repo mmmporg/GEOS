@@ -25,7 +25,7 @@
 
     extern g_asid_live
     extern g_asid_flush
-    extern g_asid_next
+    extern g_next_asid
 
 %define A_ASID 8
 
@@ -80,7 +80,7 @@ demo_asid_run:
     mov rdi, r13
     call vmm_destroy_space
 
-    mov word [rel g_asid_next], 1
+    mov word [rel g_next_asid], 1
 
     call vmm_new_space
     mov r13, rax
@@ -148,7 +148,7 @@ demo_asid_run:
     mov [rel demo_asid_report + 88], r8
 
     ; run the counter off the top: 4095, then the wrap must bring a smaller number
-    mov word [rel g_asid_next], 4095
+    mov word [rel g_next_asid], 4095
 
     call vmm_new_space
     mov rbx, rax

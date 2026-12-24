@@ -6076,7 +6076,7 @@ unit_f048() {
     # force the wrap and count the purges
     local flushsym nextsym
     flushsym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_asid_flush" { print $2; exit }')
-    nextsym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_asid_next" { print $2; exit }')
+    nextsym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "g_next_asid" { print $2; exit }')
     if [ -n "$flushsym" ] && [ -n "$nextsym" ]; then
         pass "F-048 the flush count and the counter are published"
     else

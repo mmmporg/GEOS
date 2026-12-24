@@ -3,8 +3,8 @@
  * The unit does three things, in this order, and the order is the contract.
  *
  * It walks the tables CR3 already holds and refuses to go on if either window is
- * missing, because every later unit reads physical memory through VMM_DIRECT_BASE
- * and runs through VMM_KERNEL_BASE, and discovering that at the first access means
+ * missing, because every later unit reads physical memory through DIRECT_MAP_BASE
+ * and runs through KERNEL_BASE, and discovering that at the first access means
  * a page fault in the middle of something else.
  *
  * It then forces the device windows uncached. The local and I/O APIC pages were
@@ -27,6 +27,14 @@ vmm_state_t g_vmm;
 
 uint32_t g_mmio_pages;
 
+/* the kernel's own space, sheet section 7. Not a process: the boot path handed this
+ * kernel the tables it runs on and nothing described them until here. Published so a
+ * caller can name the kernel's space instead of comparing roots, and refused by
+ * is_own_space like any other space a caller may not map into. Its tag is zero, the
+ * one the allocator never hands out. */
+static address_space_t g_kernel_desc;
+address_space_t *g_kernel_space;
+
 /* the two device pages this unit knows about by address; F-051 maps the rest, from
  * the ACPI tables, and will call the same helper */
 #define VMM_LAPIC_PHYS  0xFEE00000ULL
@@ -40,9 +48,9 @@ uint32_t g_mmio_pages;
 
 /* a table, by physical address, through the direct map. Nothing here touches the
  * identity map: if it is ever removed, this file must not care */
-static uint64_t *table_at(uint64_t phys)
+static uint64_t *phys_to_virt(uint64_t phys)
 {
-    return (uint64_t *)(VMM_DIRECT_BASE + phys);
+    return (uint64_t *)(DIRECT_MAP_BASE + phys);
 }
 
 /* the entry that maps `virt`, or 0 when the walk meets an entry that is not
@@ -50,24 +58,24 @@ static uint64_t *table_at(uint64_t phys)
  * leaf, and so is a 1 GiB one */
 static uint64_t *walk_leaf(uint64_t pml4_phys, uint64_t virt, int *is_huge)
 {
-    uint64_t *table = table_at(pml4_phys);
+    uint64_t *table = phys_to_virt(pml4_phys);
 
     for (int level = 39; level >= 12; level -= 9) {
-        uint64_t index = (virt >> level) & (VMM_ENTRIES - 1U);
+        uint64_t index = (virt >> level) & (PML4E_COUNT - 1U);
         uint64_t entry = table[index];
 
-        if ((entry & VMM_PTE_PRESENT) == 0U) {
+        if ((entry & PG_PRESENT) == 0U) {
             return 0;
         }
 
-        if (level == 12 || (entry & VMM_PTE_HUGE) != 0U) {
+        if (level == 12 || (entry & PG_HUGE) != 0U) {
             if (is_huge != 0) {
                 *is_huge = (level != 12);
             }
             return &table[index];
         }
 
-        table = table_at(entry & VMM_PTE_ADDR);
+        table = phys_to_virt(entry & PG_ADDR_MASK);
     }
 
     return 0;
@@ -120,13 +128,13 @@ static uint32_t set_uncached(uint64_t pml4_phys, uint64_t phys, uint64_t len)
 
     for (uint64_t page = phys; page < phys + len; page += 4096ULL) {
         int is_huge = 0;
-        uint64_t *leaf = walk_leaf(pml4_phys, VMM_DIRECT_BASE + page, &is_huge);
+        uint64_t *leaf = walk_leaf(pml4_phys, DIRECT_MAP_BASE + page, &is_huge);
 
         if (leaf == 0) {
             continue;
         }
 
-        *leaf |= VMM_PTE_PCD | VMM_PTE_PWT;
+        *leaf |= PG_PCD | PG_PWT;
         leaves++;
     }
 
@@ -149,10 +157,10 @@ geos_status_t vmm_init(void)
     /* the two windows, both of which every unit above this one already uses: the
      * direct map to reach physical memory, the kernel window to stay running while
      * an address space is switched */
-    if (window_is_mapped(pml4_phys, VMM_DIRECT_BASE) == 0) {
+    if (window_is_mapped(pml4_phys, DIRECT_MAP_BASE) == 0) {
         return GEO_E_NOMEM;
     }
-    if (window_is_mapped(pml4_phys, VMM_KERNEL_BASE) == 0) {
+    if (window_is_mapped(pml4_phys, KERNEL_BASE) == 0) {
         return GEO_E_NOMEM;
     }
 
@@ -161,12 +169,20 @@ geos_status_t vmm_init(void)
      * wrong page for a frame number */
     {
         int is_huge = 0;
-        uint64_t *leaf = walk_leaf(pml4_phys, VMM_DIRECT_BASE, &is_huge);
+        uint64_t *leaf = walk_leaf(pml4_phys, DIRECT_MAP_BASE, &is_huge);
 
-        if (leaf == 0 || (*leaf & VMM_PTE_ADDR) != 0U) {
+        if (leaf == 0 || (*leaf & PG_ADDR_MASK) != 0U) {
             return GEO_E_NOMEM;
         }
     }
+
+    g_kernel_desc.root_phys = pml4_phys;
+    g_kernel_desc.asid = 0U;
+    g_kernel_desc.asid_pad = 0U;
+    g_kernel_desc.refcount = 1U;
+    g_kernel_desc.vma_list = 0;
+    g_kernel_desc.lock = 0U;
+    g_kernel_space = &g_kernel_desc;
 
     g_vmm.uc_pages += set_uncached(pml4_phys, VMM_LAPIC_PHYS, 4096ULL);
     g_vmm.uc_pages += set_uncached(pml4_phys, VMM_IOAPIC_PHYS, 4096ULL);
@@ -202,6 +218,8 @@ geos_status_t vmm_init(void)
 
 /* the sheet fixes the layout of address_space_t at 32 bytes, and the demo reads the
  * fields through it: a compiler that reorders them would move the test, not the bug */
+_Static_assert(HUGE_2M == (1ULL << 21), "2 MiB leaf is the directory level");
+_Static_assert(HUGE_1G == (1ULL << 30), "1 GiB leaf is the pointer table level");
 _Static_assert(sizeof(address_space_t) == 32, "address_space_t is 32 bytes");
 _Static_assert(__builtin_offsetof(address_space_t, root_phys) == 0, "root first");
 _Static_assert(__builtin_offsetof(address_space_t, asid) == 8, "asid at 8");
@@ -232,7 +250,7 @@ static const uint16_t k_shared_slots[2] = { VMM_PML4_DIRECT, VMM_PML4_KERNEL };
  * a locked exchange, the shape this kernel uses everywhere it needs one. */
 static uint32_t g_asid_lock;
 
-asid_t g_asid_next = 1;
+asid_t g_next_asid = 1;
 
 /* one bit per tag, so that a tag given back is a tag the next space may take, and so
  * that a tag cannot be handed out twice while its space is alive. The kernel's own
@@ -313,7 +331,7 @@ asid_t vmm_alloc_asid(void)
 
     asid_lock();
 
-    asid = g_asid_next;
+    asid = g_next_asid;
 
     while (asid_is_used(asid) && tries < MAX_ASID) {
         asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
@@ -329,7 +347,7 @@ asid_t vmm_alloc_asid(void)
     g_asid_used[asid >> 6] |= (1ULL << (asid & 63U));
     g_asid_worn[asid >> 6] |= (1ULL << (asid & 63U));
     g_asid_live++;
-    g_asid_next = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
+    g_next_asid = (asid_t)((asid + 1U >= MAX_ASID) ? 1U : asid + 1U);
 
     /* inside the lock on purpose. A tag must not be handed to a second space while the
      * purge of its previous owner is still pending, and the purge is one instruction:
@@ -379,15 +397,15 @@ address_space_t *vmm_new_space(void)
         return 0;
     }
 
-    uint64_t *table = table_at(root);
+    uint64_t *table = phys_to_virt(root);
 
     /* a stale entry in a fresh frame is a mapping nobody asked for, so the whole
      * table goes to zero before the kernel entries are copied in */
-    for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+    for (uint64_t i = 0; i < PML4E_COUNT; i++) {
         table[i] = 0U;
     }
 
-    uint64_t *kernel = table_at(g_vmm.pml4_phys);
+    uint64_t *kernel = phys_to_virt(g_vmm.pml4_phys);
 
     for (uint32_t i = 0; i < 2U; i++) {
         table[k_shared_slots[i]] = kernel[k_shared_slots[i]];
@@ -405,7 +423,7 @@ address_space_t *vmm_new_space(void)
 
     /* through the direct map, which every space holds, so the pointer survives a
      * switch of the very space it describes */
-    address_space_t *space = (address_space_t *)(VMM_DIRECT_BASE + desc);
+    address_space_t *space = (address_space_t *)(DIRECT_MAP_BASE + desc);
 
     space->root_phys = root;
     space->asid = take_asid();
@@ -426,16 +444,16 @@ address_space_t *vmm_new_space(void)
 static void release_table(phys_addr_t phys, uint32_t level)
 {
     if (level > 1U) {
-        uint64_t *table = table_at(phys);
+        uint64_t *table = phys_to_virt(phys);
 
-        for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+        for (uint64_t i = 0; i < PML4E_COUNT; i++) {
             uint64_t entry = table[i];
 
-            if ((entry & VMM_PTE_PRESENT) == 0U || (entry & VMM_PTE_HUGE) != 0U) {
+            if ((entry & PG_PRESENT) == 0U || (entry & PG_HUGE) != 0U) {
                 continue;
             }
 
-            release_table(entry & VMM_PTE_ADDR, level - 1U);
+            release_table(entry & PG_ADDR_MASK, level - 1U);
         }
     }
 
@@ -465,26 +483,26 @@ void vmm_destroy_space(address_space_t *space)
      * in one of the frames this function gives back */
     phys_addr_t root = space->root_phys;
     asid_t asid = space->asid;
-    phys_addr_t desc = root == 0U ? 0U : (phys_addr_t)space - VMM_DIRECT_BASE;
+    phys_addr_t desc = root == 0U ? 0U : (phys_addr_t)space - DIRECT_MAP_BASE;
 
-    uint64_t *pml4 = table_at(root);
+    uint64_t *pml4 = phys_to_virt(root);
 
     /* every slot except the two that belong to the kernel. Those point at tables the
      * kernel built and every space shares: freeing one would take the direct map or
      * the image away from the next space that is created, which is the failure the
      * sheet names by saying a shared frame is never freed with a space */
-    for (uint64_t i = 0; i < VMM_ENTRIES; i++) {
+    for (uint64_t i = 0; i < PML4E_COUNT; i++) {
         if (i == VMM_PML4_DIRECT || i == VMM_PML4_KERNEL) {
             continue;
         }
 
         uint64_t entry = pml4[i];
 
-        if ((entry & VMM_PTE_PRESENT) == 0U || (entry & VMM_PTE_HUGE) != 0U) {
+        if ((entry & PG_PRESENT) == 0U || (entry & PG_HUGE) != 0U) {
             continue;
         }
 
-        release_table(entry & VMM_PTE_ADDR, 3U);
+        release_table(entry & PG_ADDR_MASK, 3U);
     }
 
     vma_release_all(space);
@@ -556,7 +574,8 @@ static void vma_release(vma_t *node)
  * one every other space copies its two slots from */
 static geo_bool_t is_own_space(address_space_t *space)
 {
-    return (space == 0 || space->root_phys == 0U || space->root_phys == g_vmm.pml4_phys)
+    return (space == 0 || space == g_kernel_space || space->root_phys == 0U ||
+            space->root_phys == g_vmm.pml4_phys)
                ? GEO_TRUE
                : GEO_FALSE;
 }
@@ -580,22 +599,22 @@ page_entry_t vmm_flags_to_entry(page_flags_t flags)
         return 0U;
     }
 
-    page_entry_t entry = VMM_PTE_PRESENT;
+    page_entry_t entry = PG_PRESENT;
 
     if ((flags & VMM_WRITE) != 0U) {
-        entry |= VMM_PTE_WRITE;
+        entry |= PG_RW;
     }
     if ((flags & VMM_USER) != 0U) {
-        entry |= VMM_PTE_USER;
+        entry |= PG_USER;
     }
     if ((flags & VMM_GLOBAL) != 0U) {
-        entry |= VMM_PTE_GLOBAL;
+        entry |= PG_GLOBAL;
     }
 
     /* NX is the default: a page is executable only when the caller says so, so that
      * a data page cannot be turned into code by a bug elsewhere */
     if ((flags & VMM_EXEC) == 0U) {
-        entry |= VMM_PTE_NX;
+        entry |= PG_NX;
     }
 
     return entry;
@@ -714,19 +733,19 @@ geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys
     /* every level above the leaf must allow what the leaf allows: a user page behind
      * a supervisor pointer table is unreachable, and the failure would look like a
      * protection fault with nothing wrong in the leaf */
-    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+    page_entry_t link = PG_PRESENT | PG_RW;
 
-    if ((leaf & VMM_PTE_USER) != 0U) {
-        link |= VMM_PTE_USER;
+    if ((leaf & PG_USER) != 0U) {
+        link |= PG_USER;
     }
 
-    uint64_t *table = table_at(space->root_phys);
+    uint64_t *table = phys_to_virt(space->root_phys);
 
     for (int level = 39; level > 12; level -= 9) {
-        uint64_t index = (virt >> level) & (VMM_ENTRIES - 1ULL);
+        uint64_t index = (virt >> level) & (PML4E_COUNT - 1ULL);
         page_entry_t entry = table[index];
 
-        if ((entry & VMM_PTE_PRESENT) == 0U) {
+        if ((entry & PG_PRESENT) == 0U) {
             phys_addr_t frame = pmm_alloc_frame();
 
             if (frame == 0U) {
@@ -734,9 +753,9 @@ geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys
                 return GEO_E_NOMEM;
             }
 
-            uint64_t *fresh = table_at(frame);
+            uint64_t *fresh = phys_to_virt(frame);
 
-            for (uint64_t i = 0U; i < VMM_ENTRIES; i++) {
+            for (uint64_t i = 0U; i < PML4E_COUNT; i++) {
                 fresh[i] = 0U;
             }
 
@@ -745,16 +764,16 @@ geos_status_t vmm_map(address_space_t *space, virt_addr_t virt, phys_addr_t phys
         } else {
             /* a large page in the path is a mapping this call did not make and must
              * not silently replace */
-            if ((entry & VMM_PTE_HUGE) != 0U) {
+            if ((entry & PG_HUGE) != 0U) {
                 vma_release(node);
                 return GEO_E_INVAL;
             }
 
-            table = table_at(entry & VMM_PTE_ADDR);
+            table = phys_to_virt(entry & PG_ADDR_MASK);
         }
     }
 
-    table[(virt >> 12) & (VMM_ENTRIES - 1ULL)] = (page_entry_t)phys | leaf;
+    table[(virt >> 12) & (PML4E_COUNT - 1ULL)] = (page_entry_t)phys | leaf;
 
     vma_insert(space, node, virt, virt + PAGE_SIZE, flags);
 
@@ -772,7 +791,7 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
     }
 
     uint64_t shift = (level == 3U) ? 30U : 21U;
-    uint64_t size = 1ULL << shift;
+    uint64_t size = (level == 3U) ? HUGE_1G : HUGE_2M;
     uint64_t mask = size - 1ULL;
 
     if (is_own_space(space) != GEO_FALSE) {
@@ -807,7 +826,7 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
         return GEO_E_INVAL;
     }
 
-    leaf |= VMM_PTE_HUGE;
+    leaf |= PG_HUGE;
 
     geos_status_t status = vma_probe(space, virt, virt + size);
 
@@ -823,18 +842,18 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
 
     /* no user bit is possible on the pointer tables here: the request was refused
      * above when it asked for one */
-    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+    page_entry_t link = PG_PRESENT | PG_RW;
 
-    uint64_t *table = table_at(space->root_phys);
+    uint64_t *table = phys_to_virt(space->root_phys);
 
     /* the walk stops one level above the leaf, so the last table entered is the one
      * the huge entry belongs to: a 1 GiB page hangs off the pointer table at 30, a
      * 2 MiB page off the directory at 21 */
     for (int at = 39; at > (int)shift; at -= 9) {
-        uint64_t index = (virt >> at) & (VMM_ENTRIES - 1ULL);
+        uint64_t index = (virt >> at) & (PML4E_COUNT - 1ULL);
         page_entry_t entry = table[index];
 
-        if ((entry & VMM_PTE_PRESENT) == 0U) {
+        if ((entry & PG_PRESENT) == 0U) {
             phys_addr_t frame = pmm_alloc_frame();
 
             if (frame == 0U) {
@@ -842,9 +861,9 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
                 return GEO_E_NOMEM;
             }
 
-            uint64_t *fresh = table_at(frame);
+            uint64_t *fresh = phys_to_virt(frame);
 
-            for (uint64_t i = 0U; i < VMM_ENTRIES; i++) {
+            for (uint64_t i = 0U; i < PML4E_COUNT; i++) {
                 fresh[i] = 0U;
             }
 
@@ -853,20 +872,20 @@ geos_status_t vmm_map_huge(address_space_t *space, virt_addr_t virt, phys_addr_t
         } else {
             /* a large page in the path covers more than the request does, so it cannot
              * be replaced by a table without losing what it maps */
-            if ((entry & VMM_PTE_HUGE) != 0U) {
+            if ((entry & PG_HUGE) != 0U) {
                 vma_release(node);
                 return GEO_E_INVAL;
             }
 
-            table = table_at(entry & VMM_PTE_ADDR);
+            table = phys_to_virt(entry & PG_ADDR_MASK);
         }
     }
 
-    uint64_t slot = (virt >> shift) & (VMM_ENTRIES - 1ULL);
+    uint64_t slot = (virt >> shift) & (PML4E_COUNT - 1ULL);
 
     /* a leaf already there would be a mapping the region list does not know about,
      * which nothing in this kernel writes today and nothing may overwrite either */
-    if ((table[slot] & VMM_PTE_PRESENT) != 0U) {
+    if ((table[slot] & PG_PRESENT) != 0U) {
         vma_release(node);
         return GEO_E_INVAL;
     }
@@ -919,12 +938,12 @@ geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo
 
     uint64_t pages = (len + PAGE_SIZE - 1ULL) / PAGE_SIZE;
 
-    page_entry_t leaf = VMM_PTE_PRESENT | VMM_PTE_WRITE | VMM_PTE_NX;
+    page_entry_t leaf = PG_PRESENT | PG_RW | PG_NX;
 
     if (wc != GEO_FALSE) {
-        leaf |= VMM_PTE_PAT;
+        leaf |= PG_PAT;
     } else {
-        leaf |= VMM_PTE_PCD | VMM_PTE_PWT;
+        leaf |= PG_PCD | PG_PWT;
     }
 
     /* every page is checked before the first one is written, so a refusal leaves the
@@ -939,29 +958,29 @@ geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo
         pat_set_pa4_wc();
     }
 
-    page_entry_t link = VMM_PTE_PRESENT | VMM_PTE_WRITE;
+    page_entry_t link = PG_PRESENT | PG_RW;
 
-    uint64_t *table = table_at(g_vmm.pml4_phys);
+    uint64_t *table = phys_to_virt(g_vmm.pml4_phys);
 
     for (uint64_t i = 0U; i < pages; i++) {
         uint64_t at = virt + i * PAGE_SIZE;
 
-        table = table_at(g_vmm.pml4_phys);
+        table = phys_to_virt(g_vmm.pml4_phys);
 
         for (int level = 39; level > 12; level -= 9) {
-            uint64_t index = (at >> level) & (VMM_ENTRIES - 1ULL);
+            uint64_t index = (at >> level) & (PML4E_COUNT - 1ULL);
             page_entry_t entry = table[index];
 
-            if ((entry & VMM_PTE_PRESENT) == 0U) {
+            if ((entry & PG_PRESENT) == 0U) {
                 phys_addr_t frame = pmm_alloc_frame();
 
                 if (frame == 0U) {
                     return GEO_E_NOMEM;
                 }
 
-                uint64_t *fresh = table_at(frame);
+                uint64_t *fresh = phys_to_virt(frame);
 
-                for (uint64_t n = 0U; n < VMM_ENTRIES; n++) {
+                for (uint64_t n = 0U; n < PML4E_COUNT; n++) {
                     fresh[n] = 0U;
                 }
 
@@ -970,15 +989,15 @@ geos_status_t vmm_map_mmio(virt_addr_t virt, phys_addr_t phys, uint64_t len, geo
             } else {
                 /* the pages were checked above, so a large entry here covers something
                  * the check could not see: a mapping this call must not split */
-                if ((entry & VMM_PTE_HUGE) != 0U) {
+                if ((entry & PG_HUGE) != 0U) {
                     return GEO_E_INVAL;
                 }
 
-                table = table_at(entry & VMM_PTE_ADDR);
+                table = phys_to_virt(entry & PG_ADDR_MASK);
             }
         }
 
-        table[(at >> 12) & (VMM_ENTRIES - 1ULL)] = (page_entry_t)(phys + i * PAGE_SIZE) | leaf;
+        table[(at >> 12) & (PML4E_COUNT - 1ULL)] = (page_entry_t)(phys + i * PAGE_SIZE) | leaf;
     }
 
     g_mmio_pages += (uint32_t)pages;

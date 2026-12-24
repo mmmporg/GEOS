@@ -2,9 +2,9 @@
  * two windows they hold.
  *
  * Two windows matter to everything above this unit. The direct map at
- * VMM_DIRECT_BASE aliases physical memory one to one, which is how the kernel
+ * DIRECT_MAP_BASE aliases physical memory one to one, which is how the kernel
  * touches a page table or a device window without allocating anything. The kernel
- * window at VMM_KERNEL_BASE holds the image itself, so that a Ring 3 space can be
+ * window at KERNEL_BASE holds the image itself, so that a Ring 3 space can be
  * switched in without the kernel moving.
  *
  * The image of this kernel is linked to run in the kernel window, but the boot
@@ -23,8 +23,8 @@
 #include "pmm.h"
 
 /* the two windows, fixed by the reference sheet section 3.2 and by boot/asm/mem.inc */
-#define VMM_DIRECT_BASE 0xFFFF800000000000ULL
-#define VMM_KERNEL_BASE 0xFFFFFFFF80000000ULL
+#define DIRECT_MAP_BASE 0xFFFF800000000000ULL
+#define KERNEL_BASE 0xFFFFFFFF80000000ULL
 
 /* their slots in the top level table. The kernel window is the last slot, and its
  * pointer table is entered at 510 because 0xFFFFFFFF80000000 is the 510th gibibyte
@@ -33,28 +33,30 @@
 #define VMM_PML4_KERNEL 511
 #define VMM_PDPT_KERNEL 510
 
-/* page table entry bits, sheet section 3.3, the ones this unit reads or writes */
-#define VMM_PTE_PRESENT  (1ULL << 0)
-#define VMM_PTE_WRITE    (1ULL << 1)
-#define VMM_PTE_USER     (1ULL << 2)
-#define VMM_PTE_PWT      (1ULL << 3)
-#define VMM_PTE_PCD      (1ULL << 4)
-#define VMM_PTE_ACCESSED (1ULL << 5)
-#define VMM_PTE_DIRTY    (1ULL << 6)
-#define VMM_PTE_HUGE     (1ULL << 7)
-#define VMM_PTE_GLOBAL   (1ULL << 8)
-#define VMM_PTE_ADDR     0x000FFFFFFFFFF000ULL
-
-/* the pattern table selector, the same bit the huge flag uses one level up: in a 4 KiB
- * leaf it picks PA4 of the pattern table instead of the memory type PCD and PWT name.
- * v1 sets it only on the leaves vmm_map_mmio builds, where nothing can read it as a
- * huge marker */
-#define VMM_PTE_PAT      (1ULL << 7)
+/* page table entry bits, sheet section 3.3, under the sheet's own names. Two of
+ * them share bit 7: on a table entry the bit says the entry is a leaf, and in a
+ * 4 KiB leaf it selects PA4 of the pattern table instead of the memory type that
+ * PCD and PWT name */
+#define PG_PRESENT   (1ULL << 0)
+#define PG_RW        (1ULL << 1)
+#define PG_USER      (1ULL << 2)
+#define PG_PWT       (1ULL << 3)
+#define PG_PCD       (1ULL << 4)
+#define PG_ACCESSED  (1ULL << 5)
+#define PG_DIRTY     (1ULL << 6)
+#define PG_HUGE      (1ULL << 7)   /* table entry: this entry is a leaf */
+#define PG_PAT       (1ULL << 7)   /* 4 KiB leaf: PA4 of the pattern table */
+#define PG_PAT_PDE   (1ULL << 12)  /* the same selector in a huge leaf, bit 12 */
+#define PG_GLOBAL    (1ULL << 8)
+#define PG_ADDR_MASK 0x000FFFFFFFFFF000ULL
 
 /* no execute is the one entry bit above the address: bit 63 set means the page may
  * not be fetched from, which is the default this kernel wants for anything that is
  * not code */
-#define VMM_PTE_NX       (1ULL << 63)
+#define PG_NX        (1ULL << 63)
+
+/* v1 sets PG_PAT only on the leaves vmm_map_mmio builds, where the memory type is the
+ * caller's decision and nothing can read the bit as a huge marker */
 
 /* the rights a caller asks for, sheet section 3.3. They are not entry bits: the
  * translation to bits happens in exactly one place, vmm_flags_to_entry, so that a
@@ -74,9 +76,16 @@ typedef uint32_t page_flags_t;
  * name them would not need a system call to read the kernel. */
 #define USER_ADDR_MAX 0x00007FFFFFFFFFFFULL
 
-/* bytes a table entry addresses: the low twelve bits are flags, and bits 51:12 the
- * frame. Everything above 51 is reserved and must read as zero */
-#define VMM_ENTRIES 512ULL
+/* the two leaf sizes a walk can end on, sheet section 3.3: a gibibyte at the pointer
+ * table level, two mebibytes at the directory level. Not a free choice -- a walk
+ * shifts nine bits per level, so a big leaf covers 512 entries of the level below */
+#define HUGE_2M 0x200000ULL
+#define HUGE_1G 0x40000000ULL
+
+/* slots per table: the walk shifts nine bits per level, so every level has 512 of
+ * them. The low twelve bits of an entry are flags and bits 51:12 the frame; anything
+ * above 51 is reserved and must read as zero */
+#define PML4E_COUNT 512ULL
 
 /* what the CPU said it could do, so a caller can tell "not enabled" from "not
  * available": a machine without SMAP is not a failure of this kernel */
@@ -134,6 +143,10 @@ typedef struct {
 } vmm_state_t;
 
 extern vmm_state_t g_vmm;
+
+/* The kernel's own address space, sheet section 7: the tables the boot path left in
+ * CR3, described at last. Written by vmm_init, read only afterwards. */
+extern address_space_t *g_kernel_space;
 
 /* F-045.
  *
@@ -203,7 +216,7 @@ extern uint32_t g_asid_flush;
 /* the counter itself, published because the demo has to start it at the top to watch
  * the wrap, which no amount of allocating from below would reach in reasonable time.
  * Written here, and by the demo; no other unit touches it. */
-extern asid_t g_asid_next;
+extern asid_t g_next_asid;
 
 /* F-049.
  *
