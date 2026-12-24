@@ -19,6 +19,16 @@ if [ ! -d "$src" ]; then
     exit 1
 fi
 
+# A mirror deletes what the source does not have, which is the point of it and also the
+# reason a destination typed one level too high is a catastrophe: pointed at the home
+# directory it takes every toolchain, every downloaded source and every dotfile with it,
+# and says nothing while doing it. Anything that is not a directory of its own is refused
+# here, before a single file is removed.
+if [ "$dst" = "$HOME" ] || [ "$dst" = "$HOME/" ] || [ "$dst" = "/" ]; then
+    echo "sync_tree: refusing to mirror into $dst: it would delete what the source lacks" >&2
+    exit 1
+fi
+
 mkdir -p "$dst"
 
 if command -v rsync >/dev/null 2>&1; then
