@@ -1200,6 +1200,64 @@ void vmm_switch(address_space_t *space)
     write_cr3(want);
 }
 
+/* ---- F-055, dropping the translations of a run ----------------------------- */
+
+/* Above this many pages the per page form stops being the cheap one and one purge of the
+ * whole tag wins. The sheet names no such limit, because it is a property of the machine
+ * rather than of the interface: an INVPG is a handful of cycles and an INVPCID that
+ * empties a context is one instruction plus the walk of whatever it hits, so the crossing
+ * sits in the tens -- 32 pages is 128 KiB of mappings rebuilt, which is a bound a frame
+ * cannot notice. */
+#define VMM_INVLPG_LIMIT 32U
+
+void vmm_invalidate(virt_addr_t virt, uint64_t pages)
+{
+    if (pages == 0U) {
+        return;
+    }
+
+    /* the caller's first byte is inside the page that gets dropped, and so is the last
+     * one: an unaligned base costs one extra page, never a wrong result */
+    virt_addr_t at = virt & ~(PAGE_SIZE - 1ULL);
+
+    if (at != virt) {
+        pages++;
+    }
+
+    if (is_canonical(at) == GEO_FALSE) {
+        return;
+    }
+
+    /* one instruction for the whole context, when the context has a number to name it
+     * by. Tag zero is the kernel's and is left to the loop below: it holds the window
+     * and the direct map, and those are exactly the translations a purge would make the
+     * next instruction pay for */
+    if (pages > (uint64_t)VMM_INVLPG_LIMIT) {
+        asid_t tag = (asid_t)(read_cr3() & CR3_PCID_MASK);
+
+        if (tag != 0U && (g_vmm.cpu_features & VMM_CPU_PCID) != 0U) {
+            flush_asid(tag);
+            return;
+        }
+    }
+
+    for (uint64_t p = 0U; p < pages; p++) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(at) : "memory");
+
+        /* a run that walks off the end of the canonical space stops there: the addresses
+         * past it cannot be named by any mapping, and INVPG would fault on one */
+        if (at > UINT64_MAX - PAGE_SIZE) {
+            return;
+        }
+
+        at += PAGE_SIZE;
+
+        if (is_canonical(at) == GEO_FALSE) {
+            return;
+        }
+    }
+}
+
 /* F-051. PA4 of the pattern table, which is the one entry this kernel owns: the
  * processor resets PA0..PA3 to WB, WT, UC- and UC, and the leaves that name those keep
  * naming them through PCD and PWT. Programming it on every call is cheaper than

@@ -7002,6 +7002,125 @@ unit_f054() {
     fi
 }
 
+unit_f055() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "vmm_invalidate" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-055 vmm_invalidate is not a published function with a body"
+        return
+    fi
+    pass "F-055 vmm_invalidate is published"
+
+    # the two forms, and the context that is exempt from the wider one, are stated where
+    # the caller reads them rather than only in the sheet
+    if grep -q 'one INVPG per page' "$ROOT/kernel/mm/include/vmm.h" \
+       && grep -q 'INVPCID' "$ROOT/kernel/mm/include/vmm.h" \
+       && grep -q 'Tag zero is never dropped' "$ROOT/kernel/mm/include/vmm.h"; then
+        pass "F-055 the header states the page by page form, the bulk form and the exemption"
+    else
+        fail "F-055 the header does not state which forms exist and which context is exempt"
+    fi
+
+    # the body has to walk the pages with INVPG, name a limit above which it purges the
+    # tag instead, and read the tag out of CR3 to know whether there is one to purge
+    local body="$ROOT/kernel/mm/vmm.c"
+    if grep -q 'invlpg' "$body" && grep -q 'VMM_INVLPG_LIMIT' "$body" \
+       && grep -q 'flush_asid' "$body" && grep -q 'CR3_PCID_MASK' "$body"; then
+        pass "F-055 the body walks with INVPG, purges the tag past the limit, reads CR3"
+    else
+        fail "F-055 the body does not walk, purge or read the tag"
+    fi
+
+    # and the instruction has to survive compilation, in one of the two places it can be
+    local dis
+    dis=$(objdump -d --disassemble=vmm_invalidate "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'invlpg\|invpcid'; then
+        pass "F-055 the compiled body contains the instruction, not only the source line"
+    else
+        fail "F-055 the compiled body carries neither INVPG nor INVPCID"
+    fi
+
+    local demo=build/inval_demo
+    wipe "$demo"
+    if ! make INVAL_DEMO=1 BUILD="$demo" iso > "$BUILD/f055_build.log" 2>&1; then
+        fail "F-055 demo image did not build, see $BUILD/f055_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f055.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-055 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status map first stale fresh zero unal after wrap nc bulk clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    map=$(f map)
+    first=$(f first)
+    stale=$(f stale)
+    fresh=$(f fresh)
+    zero=$(f zero)
+    unal=$(f unal)
+    after=$(f after)
+    wrap=$(f wrap_ok)
+    nc=$(f nc_ok)
+    bulk=$(f bulk_ok)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$map" = "0x0" ] && [ "$first" = "0x5a5a5a5a5a5a5a5a" ]; then
+        pass "F-055 the space loads and the page reads through the frame that was mapped"
+    else
+        fail "F-055 status ${status:-nothing}, map ${map:-nothing}, first ${first:-nothing}"
+    fi
+
+    # the leaf changed and nothing was said to the processor: the old frame comes back,
+    # which is the state an invalidation is needed to leave
+    if [ "$stale" = "0x5a5a5a5a5a5a5a5a" ]; then
+        pass "F-055 a rewritten leaf is not read until the range is dropped"
+    else
+        fail "F-055 stale ${stale:-nothing}: the processor did not keep the translation"
+    fi
+
+    # one page, one invalidation, and the next read is the new frame
+    if [ "$fresh" = "0xcafebabecafebabe" ]; then
+        pass "F-055 one page dropped, and the next read is the frame the leaf names"
+    else
+        fail "F-055 fresh ${fresh:-nothing}"
+    fi
+
+    # a count of zero is not an invalidation: the stale translation has to survive it, and
+    # an unaligned base has to cover the page the caller's byte is in
+    if [ "$zero" = "0xcafebabecafebabe" ] && [ "$unal" = "0x5a5a5a5a5a5a5a5a" ]; then
+        pass "F-055 zero pages drop nothing and an unaligned base still covers its page"
+    else
+        fail "F-055 zero ${zero:-nothing}, unaligned ${unal:-nothing}"
+    fi
+
+    # a run that leaves the canonical space and a base that cannot be named stop quietly,
+    # a run past the limit walks without faulting, and the page under it does not move
+    if [ "$wrap" = "0x1" ] && [ "$nc" = "0x1" ] && [ "$bulk" = "0x1" ] \
+       && [ "$after" = "0x5a5a5a5a5a5a5a5a" ]; then
+        pass "F-055 a run off the canonical space, an unnameable base and a long run all return"
+    else
+        fail "F-055 wrap ${wrap:-nothing}, nc ${nc:-nothing}, bulk ${bulk:-nothing}, after ${after:-nothing}"
+    fi
+
+    if [ "$clean" = "0x1" ]; then
+        pass "F-055 the space goes away leaving no region behind"
+    else
+        fail "F-055 clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -7057,7 +7176,8 @@ case "${1:-all}" in
     F-052|f052) unit_f052 ;;
     F-053|f053) unit_f053 ;;
     F-054|f054) unit_f054 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054 ;;
+    F-055|f055) unit_f055 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

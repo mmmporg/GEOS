@@ -187,6 +187,9 @@ extern demo_unmap_run
 %ifdef VSPACE_DEMO
 extern demo_vspace_run
 %endif
+%ifdef INVAL_DEMO
+extern demo_inval_run
+%endif
 
 section .text
 kernel_entry:
@@ -459,6 +462,11 @@ kernel_entry:
 %ifdef VSPACE_DEMO
     ; test build only: load address spaces into CR3 and check what survives
     call demo_vspace_run
+%endif
+%ifdef INVAL_DEMO
+    ; test build only: drop a run of translations after rewriting a leaf behind the
+    ; processor's back, and check what the next read sees
+    call demo_inval_run
 %endif
 
     mov rdi, rbx

@@ -112,6 +112,9 @@ ASFLAGS  += $(if $(MMIO_DEMO),-DMMIO_DEMO)
 ASFLAGS  += $(if $(MAPRANGE_DEMO),-DMAPRANGE_DEMO)
 ASFLAGS  += $(if $(UNMAP_DEMO),-DUNMAP_DEMO)
 ASFLAGS  += $(if $(VSPACE_DEMO),-DVSPACE_DEMO)
+# test only switch: drops the translations of a run after rewriting a leaf behind the
+# processor's back, and checks what the next read sees
+ASFLAGS  += $(if $(INVAL_DEMO),-DINVAL_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

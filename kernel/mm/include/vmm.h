@@ -379,4 +379,28 @@ geos_status_t vmm_unmap(address_space_t *space, virt_addr_t virt, uint64_t pages
  * every switch without marking their leaves global. */
 void vmm_switch(address_space_t *space);
 
+/* F-055.
+ *
+ * Drops the translations of `pages` pages starting at `virt`, in the space that is in
+ * CR3. The sheet allows two forms and this unit uses both: one INVPG per page while the
+ * run is short, and one INVPCID that empties the whole tag once the run is long enough
+ * that the per page form becomes the expensive one. The bulk form over invalidates --
+ * translations outside the range go too -- which is invisible to the caller and is the
+ * reason it is only worth taking when the range is wide.
+ *
+ * Tag zero is never dropped that way: it holds the kernel window and the direct map, the
+ * two mappings whose cost is paid on every switch, and page by page is cheap enough
+ * there that the wide form buys nothing but a wider blast radius.
+ *
+ * This function cannot fail and cannot be asked to try: an unaligned base is pulled down
+ * to the start of its page and the run grows by the one page the caller's tail lands in,
+ * a run that leaves the canonical space stops at the edge, and a count of zero does
+ * nothing at all. None of those is an error to report, and the sheet gives this unit no
+ * error to report with.
+ *
+ * What it does not do is change a translation. Callers that write entries are the ones
+ * that must call this, and they must do it on the CPU that holds the space in CR3; a
+ * translation another processor cached is that processor's to drop. */
+void vmm_invalidate(virt_addr_t virt, uint64_t pages);
+
 #endif /* GEOS_MM_VMM_H */
