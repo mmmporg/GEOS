@@ -190,6 +190,9 @@ extern demo_vspace_run
 %ifdef INVAL_DEMO
 extern demo_inval_run
 %endif
+%ifdef UACCESS_DEMO
+extern demo_uaccess_run
+%endif
 
 section .text
 kernel_entry:
@@ -467,6 +470,11 @@ kernel_entry:
     ; test build only: drop a run of translations after rewriting a leaf behind the
     ; processor's back, and check what the next read sees
     call demo_inval_run
+%endif
+%ifdef UACCESS_DEMO
+    ; test build only: copy across the user boundary, take a page fault inside the copy
+    ; and check that the caller gets a status instead of the machine stopping
+    call demo_uaccess_run
 %endif
 
     mov rdi, rbx

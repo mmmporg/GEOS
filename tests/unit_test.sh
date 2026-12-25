@@ -7121,6 +7121,245 @@ unit_f055() {
     fi
 }
 
+unit_f056() {
+    require_tools
+
+    # both directions are part of this unit, and F-057 is written in the same file, so the
+    # symbol check covers the pair now rather than half of it
+    local name sym missing=0
+    for name in uaccess_copy_from uaccess_copy_to; do
+        sym=$(readelf -sW "$ELF" | awk -v n="$name" '$5 == "GLOBAL" && $8 == n { print $2, $3, $4; exit }')
+        if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+           || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+            fail "F-056 $name is not a published function with a body"
+            missing=1
+        fi
+    done
+    if [ "$missing" -eq 0 ]; then
+        pass "F-056 uaccess_copy_from and uaccess_copy_to are published"
+    fi
+
+    # the window and the two errors are stated where the caller reads them
+    if grep -q 'opened with STAC and closed with CLAC' "$ROOT/kernel/mm/include/uaccess.h" \
+       && grep -q 'USER_ADDR_MAX' "$ROOT/kernel/mm/include/uaccess.h" \
+       && grep -q 'GEO_E_FAULT' "$ROOT/kernel/mm/include/uaccess.h"; then
+        pass "F-056 the header states the window, the range it accepts and the fault it reports"
+    else
+        fail "F-056 the header does not state the window, the range or the fault"
+    fi
+
+    # the body has to build the window, keep a table of recoverable instructions, and pass
+    # the fault to the dispatcher rather than to the panic path
+    local body="$ROOT/kernel/mm/uaccess.c"
+    if grep -q 'stac' "$body" && grep -q 'clac' "$body" && grep -q 'rep movsb' "$body" \
+       && grep -q 'g_uaccess_fixups' "$body" && grep -q 'USER_ADDR_MAX' "$body"; then
+        pass "F-056 the body opens the window, copies, and holds a fixup table"
+    else
+        fail "F-056 the body is missing the window, the copy or the table"
+    fi
+
+    if grep -q 'uaccess_pf_recover' "$ROOT/kernel/arch/x86_64/interrupts/isr_dispatch.c"; then
+        pass "F-056 the page fault path consults the table before it parks"
+    else
+        fail "F-056 the page fault path never consults the table"
+    fi
+
+    # and the two instructions have to survive compilation: a macro behind a feature test
+    # that never emits STAC would pass the source grep and fail in the field
+    local dis
+    dis=$(objdump -d --disassemble=uaccess_copy_from "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'stac'; then
+        pass "F-056 the compiled copy opens the window with STAC"
+    else
+        fail "F-056 the compiled copy carries no STAC"
+    fi
+
+    dis=$(objdump -d --disassemble=uaccess_copy_to "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'clac'; then
+        pass "F-056 the compiled copy closes the window with CLAC"
+    else
+        fail "F-056 the compiled copy carries no CLAC"
+    fi
+
+    dis=$(objdump -d --disassemble=uaccess_copy_run "$ELF" 2>/dev/null)
+    if printf '%s' "$dis" | grep -q 'rep movs'; then
+        pass "F-056 the copy itself is one repeated move, the window the table names"
+    else
+        fail "F-056 the copy is not a single repeated move"
+    fi
+
+    local demo=build/uaccess_demo
+    wipe "$demo"
+    if ! make UACCESS_DEMO=1 BUILD="$demo" iso > "$BUILD/f056_build.log" 2>&1; then
+        fail "F-056 demo image did not build, see $BUILD/f056_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f056.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-056 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local status map rc1 val hole cross zero inval wrap rc7 toval tohole toinval faults copies clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    status=$(f status)
+    map=$(f map)
+    rc1=$(f from)
+    val=$(f val)
+    hole=$(f hole)
+    cross=$(f cross)
+    zero=$(f zero)
+    inval=$(f inval)
+    wrap=$(f wrap)
+    rc7=$(f to)
+    toval=$(f toval)
+    tohole=$(f tohole)
+    toinval=$(f toinval)
+    faults=$(f faults)
+    copies=$(f copies)
+    clean=$(f clean)
+
+    if [ "$status" = "0x0" ] && [ "$map" = "0x0" ]; then
+        pass "F-056 the space loads and the page is mapped at the user address"
+    else
+        fail "F-056 status ${status:-nothing}, map ${map:-nothing}"
+    fi
+
+    # the copy that should work, and the bytes it should have brought back
+    if [ "$rc1" = "0x0" ] && [ "$val" = "0x1122334455667788" ]; then
+        pass "F-056 a mapped user range is copied and the contents arrive"
+    else
+        fail "F-056 from ${rc1:-nothing}, val ${val:-nothing}"
+    fi
+
+    # two faults, and the proof they were survived is that the lines after them exist
+    if [ "$hole" = "0xfffffffd" ] && [ "$cross" = "0xfffffffd" ]; then
+        pass "F-056 an unmapped page and a range that runs into one both answer GEO_E_FAULT"
+    else
+        fail "F-056 hole ${hole:-nothing}, cross ${cross:-nothing}"
+    fi
+
+    # a length of zero asks about no address at all
+    if [ "$zero" = "0x0" ]; then
+        pass "F-056 a length of zero succeeds without touching the empty page"
+    else
+        fail "F-056 zero ${zero:-nothing}"
+    fi
+
+    # refused before the processor is asked: the kernel window, and a range that would
+    # carry the base past USER_ADDR_MAX
+    if [ "$inval" = "0xffffffff" ] && [ "$wrap" = "0xffffffff" ]; then
+        pass "F-056 a kernel address and a range that crosses USER_ADDR_MAX are GEO_E_INVAL"
+    else
+        fail "F-056 inval ${inval:-nothing}, wrap ${wrap:-nothing}"
+    fi
+
+    # the other direction, read back through the direct map rather than through the page
+    if [ "$rc7" = "0x0" ] && [ "$toval" = "0x99aabbccddeeff00" ]; then
+        pass "F-056 a write into the user page lands in the frame the space maps"
+    else
+        fail "F-056 to ${rc7:-nothing}, toval ${toval:-nothing}"
+    fi
+
+    if [ "$tohole" = "0xfffffffd" ] && [ "$toinval" = "0xffffffff" ]; then
+        pass "F-056 the reverse direction faults on a missing page and refuses the kernel half"
+    else
+        fail "F-056 tohole ${tohole:-nothing}, toinval ${toinval:-nothing}"
+    fi
+
+    # three recoveries and five copies: the four refused calls never reached the processor
+    if [ "$faults" = "0x3" ] && [ "$copies" = "0x5" ]; then
+        pass "F-056 three faulted copies recovered, two completed, four refused untouched"
+    else
+        fail "F-056 faults ${faults:-nothing}, copies ${copies:-nothing}"
+    fi
+
+    if [ "$clean" = "0x1" ]; then
+        pass "F-056 the space goes away leaving no region behind"
+    else
+        fail "F-056 clean ${clean:-nothing}"
+    fi
+}
+
+unit_f057() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "uaccess_copy_to" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-057 uaccess_copy_to is not a published function with a body"
+        return
+    fi
+    pass "F-057 uaccess_copy_to is published"
+
+    # the sheet asks for the same guarantees as F-056, and the header has to say so rather
+    # than leave the reader to assume the direction changes the rules
+    if grep -q 'The same direction reversed' "$ROOT/kernel/mm/include/uaccess.h" \
+       && grep -q 'partial-write rule of F-056 applies unchanged' "$ROOT/kernel/mm/include/uaccess.h"; then
+        pass "F-057 the header states that the guarantees and the partial write are F-056's"
+    else
+        fail "F-057 the header does not state the guarantees of the reverse direction"
+    fi
+
+    local demo=build/uaccess_demo
+    wipe "$demo"
+    if ! make UACCESS_DEMO=1 BUILD="$demo" iso > "$BUILD/f057_build.log" 2>&1; then
+        fail "F-057 demo image did not build, see $BUILD/f057_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f057.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-057 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local to toval tohole toinval val faults
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    to=$(f to)
+    toval=$(f toval)
+    tohole=$(f tohole)
+    toinval=$(f toinval)
+    val=$(f val)
+    faults=$(f faults)
+
+    # the write lands in the frame the space maps, which is why the demo reads it back
+    # through the direct map and not through the address it just wrote
+    if [ "$to" = "0x0" ] && [ "$toval" = "0x99aabbccddeeff00" ]; then
+        pass "F-057 a write into a mapped user page lands in the frame behind it"
+    else
+        fail "F-057 to ${to:-nothing}, toval ${toval:-nothing}"
+    fi
+
+    # and the two refusals of the reverse direction: a page that is not there, and the
+    # kernel half as a destination
+    if [ "$tohole" = "0xfffffffd" ] && [ "$toinval" = "0xffffffff" ]; then
+        pass "F-057 a missing page is GEO_E_FAULT and the kernel half is GEO_E_INVAL"
+    else
+        fail "F-057 tohole ${tohole:-nothing}, toinval ${toinval:-nothing}"
+    fi
+
+    # the two directions share one window, so a fault taken by the write had to go through
+    # the same recovery: three faults for four faulted calls would mean one was miscounted
+    if [ "$faults" = "0x3" ] && [ "$val" = "0x1122334455667788" ]; then
+        pass "F-057 the shared window recovered the write's fault without losing the read's"
+    else
+        fail "F-057 faults ${faults:-nothing}, val ${val:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -7177,7 +7416,9 @@ case "${1:-all}" in
     F-053|f053) unit_f053 ;;
     F-054|f054) unit_f054 ;;
     F-055|f055) unit_f055 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055 ;;
+    F-056|f056) unit_f056 ;;
+    F-057|f057) unit_f057 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

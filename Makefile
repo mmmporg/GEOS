@@ -115,6 +115,9 @@ ASFLAGS  += $(if $(VSPACE_DEMO),-DVSPACE_DEMO)
 # test only switch: drops the translations of a run after rewriting a leaf behind the
 # processor's back, and checks what the next read sees
 ASFLAGS  += $(if $(INVAL_DEMO),-DINVAL_DEMO)
+# test only switch: copies across the user boundary, refuses what is not a user range,
+# and survives the page fault the copy cannot rule out
+ASFLAGS  += $(if $(UACCESS_DEMO),-DUACCESS_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

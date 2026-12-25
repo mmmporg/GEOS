@@ -12,6 +12,7 @@
 #include "cpu.h"
 #include "lapic.h"
 #include "serial.h"
+#include "uaccess.h"
 
 /* the table the section names, and the reason GEO_E_BUSY exists */
 irq_handler_t g_irq_handlers[IDT_VECTOR_COUNT];
@@ -66,6 +67,15 @@ void isr_dispatch(interrupt_frame_t *frame)
         if (vector >= 0x20U && vector != LAPIC_SVR_VECTOR) {
             lapic_eoi();
         }
+        return;
+    }
+
+    /* A page fault taken inside a copy that was written to survive one is not a reason
+     * to stop the machine: F-056 publishes the window it faults from and where to
+     * resume, and the copy hands GEO_E_FAULT back to its caller. Every other page fault
+     * -- including one from the same instruction pair reached some other way -- falls
+     * through to the park below, which is the whole point of keeping the window exact. */
+    if (uaccess_pf_recover(frame) != GEO_FALSE) {
         return;
     }
 

@@ -2339,3 +2339,70 @@ it where the last invalidation left it, and `clean 0x1` is the space destroyed w
 region node left behind.
 
 Ten checks, one build, one run.
+
+## F-056, a copy that expects to be interrupted
+
+Every other copy in this kernel trusts both of its ends. `uaccess_copy_from` cannot,
+because one end is an address a program supplied: it may name a page that was never
+mapped, a page that belongs to another space, or an address in the kernel half that the
+program has no business naming at all. A copy that trusted such an address would turn a bad
+argument into a kernel page fault, and a kernel page fault taken from ring 0 with no handler
+is a machine that stops answering.
+
+The defence is in two layers, and the order matters. First the arithmetic, before a byte
+moves: the base must not be zero, must not sit above `USER_ADDR_MAX`, and the length must
+not exceed what is left of the user half. That last check is written as a subtraction
+rather than as `base + len <= USER_ADDR_MAX`, because `base + len` is exactly the addition
+that wraps -- a large enough length carries the sum below the top and a naive test passes a
+range that names the kernel window. With the base already known to be under the limit,
+`len > USER_ADDR_MAX - base` cannot wrap itself, and it refuses both the range that leaves
+the user half and the one that leaves the address space.
+
+What the arithmetic cannot prove is whether the range is backed. So the second layer is a
+copy written to take the fault it cannot rule out. The copy is one `REP MOVSB`, and that is
+a choice about observability rather than about speed: a fault is only recoverable if the
+page fault path can recognise where it came from, and a loop written in C has one such
+address per iteration, per optimisation level, per compiler version. One instruction has
+one address -- `REP` leaves RIP on itself for every byte it repeats -- so the window the
+copy publishes is as wide as the instruction. Three labels and one table row: `begin` and
+`done` bracket the instruction, `fixup` is what a fault inside the window resumes at, and
+`uaccess_pf_recover` compares the faulting RIP against that half open range.
+
+The dispatcher calls the recovery before it parks the machine, and a recovery is a RIP
+write into the frame the interrupt return will read: the copy resumes at its fixup, the
+fixup answers one, the C wrapper closes the window with `CLAC` and hands `GEO_E_FAULT` back
+to its caller. Nothing is unwound -- the bytes before the fault have already landed in the
+destination, and the sheet asks this unit for a status, not for a transaction. A page fault
+from anywhere else, including from the same instruction pair reached some other way, is
+still a panic; the neighbours prove it, since F-029's demo faults at `0x400000` and must
+still die with `CR2` printed.
+
+The window is the other half of sheet PC-04. With SMAP enabled the kernel may not touch a
+user page at all unless AC is set, so the copy is bracketed by `STAC` and `CLAC` -- and
+`CLAC` runs on the fault path too, because the fixup returns into the same C code that
+opened the window. Leaving AC set would be the quiet version of the bug this unit exists to
+prevent: every later read in the kernel would carry the permission this unit asks for one
+copy at a time. Both instructions are gated on the feature the processor reported at
+`vmm_init`, since executing `STAC` where SMAP does not exist is an invalid opcode and, on
+such a machine, the flag it sets means nothing.
+
+The demo maps one page at a user address in a space of its own and runs both directions
+against the three kinds of address that matter. `from 0x0`, `val 0x1122334455667788` is the
+copy that works. `hole 0xfffffffd` is a page with nothing under it, `cross 0xfffffffd` is a
+range that starts four bytes inside the mapped page and runs four bytes into the next one --
+the boundary case the arithmetic cannot see and the fixup is for. `zero 0x0` is a length of
+zero asked about the empty page: no address is examined at all. `inval 0xffffffff` and
+`wrap 0xffffffff` are the two ranges refused before the processor is asked, the kernel
+window as a source and `0x00007FFFFFFFFFFC` for eight bytes. The reverse direction repeats
+the shape: `to 0x0` with `toval 0x99aabbccddeeff00`, read back through the direct map rather
+than through the user address, so what is asserted is the frame the space maps and not the
+page table that was just written; then `tohole 0xfffffffd` and `toinval 0xffffffff`.
+
+The counters close the argument. `faults 0x3` is exactly the three recoveries, and
+`copies 0x5` is exactly the calls that reached the processor -- the four refused ranges
+never got that far, which is the difference between refusing a range and recovering from
+one. A recovery that had swallowed a fault nobody asked for would show up as a count that
+is too high rather than as a wrong status, which is why the number is printed at all.
+`clean 0x1` is the space destroyed with no region node left behind.
+
+Sixteen checks for the read direction, five for the write, one build and one run each.
