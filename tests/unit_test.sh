@@ -7483,6 +7483,103 @@ unit_f058() {
     fi
 }
 
+unit_f059() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "kfree" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-059 kfree is not a published function with a body"
+        return
+    fi
+    pass "F-059 kfree is published"
+
+    # both merges, their order, and the null no-op are the contract, so they are stated where
+    # the caller reads them
+    local head="$ROOT/kernel/mm/include/heap.h"
+    if grep -q 'joins it with the block that follows and with the block that' "$head" \
+       && grep -q 'A null pointer is a no-op' "$head" \
+       && grep -q 'absorbing the successor first' "$head"; then
+        pass "F-059 the header states both merges, their order and the null no-op"
+    else
+        fail "F-059 the header does not state the merges and the no-op"
+    fi
+
+    local body="$ROOT/kernel/mm/heap.c"
+    if grep -q 'prev->free != 0U' "$body" && grep -q 'next->free != 0U' "$body" \
+       && grep -q 'block->free != 0U' "$body"; then
+        pass "F-059 the body merges forward, merges backward, and refuses a double free"
+    else
+        fail "F-059 the body is missing one of the two merges or the double free guard"
+    fi
+
+    local demo=build/kfree_demo
+    wipe "$demo"
+    if ! make KFREE_DEMO=1 BUILD="$demo" iso > "$BUILD/f059_build.log" 2>&1; then
+        fail "F-059 demo image did not build, see $BUILD/f059_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f059.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-059 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local sz1 f1 sz2 link reuse nul whole clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    sz1=$(f sz1)
+    f1=$(f f1)
+    sz2=$(f sz2)
+    link=$(f link)
+    reuse=$(f reuse)
+    nul=$(f nul)
+    whole=$(f whole)
+    clean=$(f clean)
+
+    # freeing with a taken neighbour changes the flag and nothing else
+    if [ "$sz1" = "0x10" ] && [ "$f1" = "0x1" ]; then
+        pass "F-059 a free with no free neighbour marks the block and leaves its size"
+    else
+        fail "F-059 sz1 ${sz1:-nothing}, f1 ${f1:-nothing}"
+    fi
+
+    # 16 + 24 + 16 + 24 + 16: the middle free absorbed its successor and was then absorbed
+    # by its predecessor, which is both merges and the order they have to happen in
+    if [ "$sz2" = "0x60" ] && [ "$link" = "0x1" ]; then
+        pass "F-059 three freed neighbours become one block of 96 bytes, linked past both"
+    else
+        fail "F-059 sz2 ${sz2:-nothing}, link ${link:-nothing}"
+    fi
+
+    # and the run is handed back whole, at the address it started at: first fit only does
+    # that if the merged block really covers what the three frees released
+    if [ "$reuse" = "0x1" ]; then
+        pass "F-059 a 96 byte request gets the merged run back at its old address"
+    else
+        fail "F-059 reuse ${reuse:-nothing}"
+    fi
+
+    if [ "$nul" = "0x1" ]; then
+        pass "F-059 freeing null leaves the neighbouring block taken"
+    else
+        fail "F-059 nul ${nul:-nothing}"
+    fi
+
+    # the last two frees have to merge across the tail: 260000 bytes fit in no fragment
+    if [ "$whole" = "0x1" ] && [ "$clean" = "0x1" ]; then
+        pass "F-059 the arena coalesces back to one block, 260000 bytes fit again"
+    else
+        fail "F-059 whole ${whole:-nothing}, clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -7542,7 +7639,8 @@ case "${1:-all}" in
     F-056|f056) unit_f056 ;;
     F-057|f057) unit_f057 ;;
     F-058|f058) unit_f058 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058 ;;
+    F-059|f059) unit_f059 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

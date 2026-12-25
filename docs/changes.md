@@ -2457,3 +2457,49 @@ seven, which is the arena divided by eighty eight with the last exact fit taken 
 `after 0x0` proving that a dry arena stays dry instead of inventing a block. `clean 0x1`.
 
 Ten checks, one build, one run.
+## F-059, free is two merges, in one order
+
+`kmalloc` with no `kfree` is a bump allocator with a list, and the arena would run dry at
+the first request larger than the last one served. So the whole value of this unit is the
+coalescing, and the header of the block has no backward link -- twenty four bytes, size and
+a free byte and the successor -- because a backward link would cost eight bytes on every
+block to save a walk on frees. The walk is the price of the compact header, and this unit
+pays it: the predecessor is found by walking the list from the head until the block is
+reached, which is also why freeing is the only operation in this allocator that is not
+bounded by a constant.
+
+The order of the two merges is the whole design. The successor is absorbed first, and only
+then the predecessor. Done the other way round, freeing the middle of three free neighbours
+would produce two blocks -- the predecessor absorbing the middle, the middle's successor
+left orphaned as a separate block -- and a caller freeing a run in any order would defragment
+nothing. Absorbing forward first means the predecessor has one larger block to take, and a
+single free turns three into one. The size arithmetic is the same in both directions:
+sixteen of header and the neighbour's payload, so ninety six bytes for three sixteenths of
+payload, which is what the demo reads out of the first header.
+
+Two refusals, and they are refusals rather than errors because the sheet gives this unit no
+return value: a null pointer, and a block already free. The second matters more than it
+looks. A double free that cleared the bit and merged again would add the same neighbour twice
+into a neighbour's size, and the heap would be corrupt from then on with no call having
+reported anything. Returning early costs one read of a byte and keeps the invariant. A
+pointer that never came from this arena is not detected: validation would need a range check
+that a caller with a wild pointer has already failed, and the sheet asks for none.
+
+The demo is the merge read from the headers rather than the directory. Four neighbours of
+sixteen bytes each at forty byte stride, then `kfree` on the first: `sz1 0x10` and `f1 0x1`,
+the flag set, the size untouched, which is the case where the merge has nothing to do. Then
+the third freed, then the second -- which now has a free successor and a free predecessor,
+the one case that executes both branches. `sz2 0x60` is ninety six, and `link 0x1` is the
+first block's successor being the fourth block's header, so the list skipped over the two
+blocks that were absorbed rather than leaving them linked behind. `reuse 0x1` is the
+reallocation of exactly ninety six bytes coming back at the address the run started at:
+first fit only returns that address if the merged block really covers what the three frees
+released, so the request is a proof that the size is not merely a well formed number.
+`nul 0x1` is a null free leaving the fourth block taken, still sixteen bytes. And the last
+two frees have to merge again through the tail of the arena: `whole 0x1` is a request of
+260000 bytes succeeding, which no fragment could serve, so every block down to the eight
+unused bytes at the end ended up in one. `clean 0x1`.
+
+Eight checks, one build, one run. With this unit the memory section is complete: thirty
+seven units from the frame allocator that reads the firmware map to an allocator that gives
+the byte back, and the arena is one block again after every demo runs.

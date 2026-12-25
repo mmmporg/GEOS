@@ -112,3 +112,49 @@ void *kmalloc(uint64_t size)
 
     return 0;
 }
+
+void kfree(void *ptr)
+{
+    if (ptr == 0) {
+        return;
+    }
+
+    heap_block_t *block = (heap_block_t *)(uintptr_t)((uint8_t *)ptr - HEAP_OVERHEAD);
+
+    /* nothing was ever allocated, so this address cannot have come from here */
+    if (g_heap == 0) {
+        return;
+    }
+
+    /* freeing what is already free would add this block's header to a neighbour's size a
+     * second time, which is how a heap corrupts itself quietly */
+    if (block->free != 0U) {
+        return;
+    }
+
+    /* the predecessor, and the reason this function walks: the header the sheet fixes at
+     * 24 bytes carries no backward link. A block that is not in the list leaves prev at the
+     * last block, which is a caller bug the sheet gives this unit no error for. */
+    heap_block_t *prev = 0;
+
+    for (heap_block_t *it = g_heap; it != 0 && it != block;
+         it = (heap_block_t *)(uintptr_t)it->next) {
+        prev = it;
+    }
+
+    block->free = 1U;
+
+    /* forward first: absorbing the successor leaves prev with one larger block to absorb,
+     * and a single pass then turns p1/p2/p3 into one block rather than into two */
+    heap_block_t *next = (heap_block_t *)(uintptr_t)block->next;
+
+    if (next != 0 && next->free != 0U) {
+        block->size += HEAP_OVERHEAD + next->size;
+        block->next = next->next;
+    }
+
+    if (prev != 0 && prev->free != 0U) {
+        prev->size += HEAP_OVERHEAD + block->size;
+        prev->next = block->next;
+    }
+}

@@ -196,6 +196,9 @@ extern demo_uaccess_run
 %ifdef HEAP_DEMO
 extern demo_heap_run
 %endif
+%ifdef KFREE_DEMO
+extern demo_kfree_run
+%endif
 
 section .text
 kernel_entry:
@@ -482,6 +485,10 @@ kernel_entry:
 %ifdef HEAP_DEMO
     ; test build only: first fit, the alignment it promises, and the arena running out
     call demo_heap_run
+%endif
+%ifdef KFREE_DEMO
+    ; test build only: free a run of neighbours and check the merges in the headers
+    call demo_kfree_run
 %endif
 
     mov rdi, rbx

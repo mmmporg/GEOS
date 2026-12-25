@@ -120,6 +120,8 @@ ASFLAGS  += $(if $(INVAL_DEMO),-DINVAL_DEMO)
 ASFLAGS  += $(if $(UACCESS_DEMO),-DUACCESS_DEMO)
 # test only switch: first fit says what it hands out, then runs the arena dry
 ASFLAGS  += $(if $(HEAP_DEMO),-DHEAP_DEMO)
+# test only switch: free neighbours, read the merge out of the headers, and reallocate
+ASFLAGS  += $(if $(KFREE_DEMO),-DKFREE_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

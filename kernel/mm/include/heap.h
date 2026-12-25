@@ -58,11 +58,21 @@ void *kmalloc(uint64_t size);
 
 /* F-059.
  *
- * Marks a block free and joins it with the following block and then with the preceding
- * one when either is free too, which is what keeps the list from filling up with
- * fragments a later request cannot use. A null pointer is a no-op; a pointer that was
- * never handed out is a caller bug this unit does not detect, since detecting it would
- * cost a walk on every free -- the sheet gives this function no error to report. */
+ * Marks a block free, then joins it with the block that follows and with the block that
+ * precedes it when either is free as well. Both directions are needed and in that order:
+ * absorbing the successor first leaves one larger free block for the predecessor to absorb,
+ * which is what turns a run of three freed neighbours back into one block instead of two.
+ *
+ * The header has no backward link -- 24 bytes is what the sheet gives it -- so finding the
+ * predecessor costs a walk from the head. That is the price of the layout, and it is paid
+ * at teardown and on the slow paths, not in the frame loop: the alternative is eight more
+ * bytes in every block of a kernel whose allocator runs beside a game loop.
+ *
+ * A null pointer is a no-op. A block that is already free is a no-op too, which is what
+ * keeps a double free from growing a block by its own header twice. A pointer that was
+ * never handed out is a caller bug this unit does not detect: the walk looks for identity,
+ * a foreign address matches no block, and the sheet gives this function no error to
+ * report. */
 void kfree(void *ptr);
 
 #endif /* GEOS_MM_HEAP_H */
