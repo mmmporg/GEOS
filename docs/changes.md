@@ -2582,5 +2582,5 @@ mirror image on `tail`. The demo fills four slots, refuses the fifth
 everything back in order: `p3 0xa3`, `p4 0xa4`, `p5 0xb1`, `p6 0xb2`. A wrap that
 loses or reorders an element is the only way that sequence can fail to appear.
 
-Thirty four checks over nine units, three demo images, no full suite -- the
+Thirty nine checks over nine units, three demo images, no full suite -- the
 module is not finished until F-069, so `all` waits for it.
