@@ -76,6 +76,10 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-063 | `scheduler_init` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-063` | green |
 | F-064 | `scheduler_enqueue` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-064` | green |
 | F-065 | `scheduler_pick_next` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-065` | green |
+| F-066 | `scheduler_tick` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-066` | green |
+| F-067 | `scheduler_yield` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-067` | green |
+| F-068 | `scheduler_switch` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-068` | green |
+| F-069 | `preempt_disable`, `preempt_enable` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-069` | green |
 | F-070 | `ring_queue_init` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-070` | green |
 | F-071 | `ring_queue_push` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-071` | green |
 | F-072 | `ring_queue_pop` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-072` | green |
@@ -329,7 +333,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-066 and beyond, nothing written.
+Not yet verified: F-073 and beyond, nothing written.
 
 ## Notes on F-051
 

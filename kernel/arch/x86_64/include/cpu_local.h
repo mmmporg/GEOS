@@ -44,6 +44,15 @@ extern cpu_local_t g_cpu_locals[];
 /* one bit per CPU that has run cpu_local_init (section 7) */
 extern uint32_t g_cpus_online;
 
+/* cpu_local_t.flags (section 3.4). The first three are facts about the CPU, the
+ * fourth is the scheduler asking for something: a tick that ran out of quantum
+ * cannot switch inside the handler (EP-08), so it leaves this bit and the next
+ * preempt_enable, or the next yield, does the work. */
+#define CPU_FLAG_BSP          (1U << 0)
+#define CPU_FLAG_ONLINE       (1U << 1)
+#define CPU_FLAG_IDLE         (1U << 2)
+#define CPU_FLAG_NEED_RESCHED (1U << 3)
+
 /* Fill the block of one CPU, zero first so that no field is left to a previous
  * life, then point GS at it: GS_BASE and KERNEL_GS_BASE are written with the
  * same value, which is the truth until Ring 3 exists and swapgs has two

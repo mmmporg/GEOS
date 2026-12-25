@@ -7906,6 +7906,214 @@ unit_f065() {
     fi
 }
 
+# F-066: the tick spends the quantum and leaves a flag, it never moves a stack. The
+# demo separates the two halves: an ordinary thread loses its last quantum and the flag
+# appears, an engine thread at PRIO_ENGINE keeps all five of its quanta and the flag
+# stays clear.
+unit_f066() {
+    require_tools
+
+    local dir=build/sched2_demo
+    if ! demo_build "$dir" SCHED_SWITCH_DEMO=1; then
+        fail "F-066 the demo image did not build, see $BUILD/sched2_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "scheduler_tick" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-066 scheduler_tick is not a published function with a body"
+        return
+    fi
+    pass "F-066 scheduler_tick is published"
+
+    # EP-08: the handler must not switch. The body is cut out and searched, since a call
+    # to switch_to from inside it would also save a context over the interrupt frame.
+    local body
+    body=$(awk '/^void scheduler_tick\(void\)/,/^}/' "$ROOT/kernel/sched/scheduler.c")
+    if [ -z "$body" ]; then
+        fail "F-066 scheduler_tick has no body to read"
+        return
+    fi
+    if printf '%s' "$body" | grep -qE 'switch_to|scheduler_switch|scheduler_yield'; then
+        fail "F-066 the tick calls a switch, which EP-08 forbids inside a handler"
+    else
+        pass "F-066 the tick chooses nobody, it only marks the CPU"
+    fi
+
+    local cap="$BUILD/ser_sched2.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-066 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f tq)" = "0x0" ] && [ "$(f tf)" = "0x8" ]; then
+        pass "F-066 the last quantum lands on zero and raises NEED_RESCHED"
+    else
+        fail "F-066 tq $(f tq), tf $(f tf)"
+    fi
+
+    if [ "$(f eq)" = "0x5" ] && [ "$(f ef)" = "0x0" ]; then
+        pass "F-066 an engine thread is not even counted, its quantum and flags are untouched"
+    else
+        fail "F-066 eq $(f eq), ef $(f ef)"
+    fi
+
+    if [ "$(f gt)" = "0x2" ]; then
+        pass "F-066 the clock advanced by exactly the two ticks fired"
+    else
+        fail "F-066 gt $(f gt), expected 2"
+    fi
+}
+
+# F-067: yielding puts the caller back at the end of its priority with a fresh quantum
+# and switches at once. The proof is that the demo is running again after the call, on
+# the boot stack, with a thread that ran in between and left its mark.
+unit_f067() {
+    require_tools
+
+    local dir=build/sched2_demo
+    if ! demo_build "$dir" SCHED_SWITCH_DEMO=1; then
+        fail "F-067 the demo image did not build, see $BUILD/sched2_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_sched2.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-067 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f ran)" = "0x1" ]; then
+        pass "F-067 the other thread ran, so the yield did hand the CPU over"
+    else
+        fail "F-067 ran $(f ran), expected 1"
+    fi
+
+    if [ "$(f back_tid)" = "0x0" ]; then
+        pass "F-067 the caller came back as itself, current names the idle thread again"
+    else
+        fail "F-067 back_tid $(f back_tid), expected 0"
+    fi
+
+    if [ "$(f b_state)" = "0x3" ]; then
+        pass "F-067 a thread that yields from itself is not put back, B ended ZOMBIE"
+    else
+        fail "F-067 b_state $(f b_state), expected 3"
+    fi
+}
+
+# F-068: the five writes of PC-13, in order, with the switch last. The order is checked in
+# the source because the failure it prevents -- a Ring 3 frame pushed onto the stack of
+# the thread that is leaving -- cannot be provoked from a demo that stays in Ring 0.
+unit_f068() {
+    require_tools
+
+    local dir=build/sched2_demo
+    if ! demo_build "$dir" SCHED_SWITCH_DEMO=1; then
+        fail "F-068 the demo image did not build, see $BUILD/sched2_build.log"
+        return
+    fi
+
+    local body
+    body=$(awk '/^void scheduler_switch\(thread_t \*next\)/,/^}/' "$ROOT/kernel/sched/scheduler.c")
+    if [ -z "$body" ]; then
+        fail "F-068 scheduler_switch has no body to read"
+        return
+    fi
+
+    # the order of the four writes the unit itself makes, as line offsets inside the body
+    local order
+    order=$(printf '%s' "$body" | grep -nE 'me->current = |tss_set_rsp0\(|me->kernel_rsp = |switch_to\(&prev' \
+            | awk -F: '{ print $1 }' | tr '\n' ' ')
+    set -- $order
+    if [ "$#" -eq 4 ] && [ "$1" -lt "$2" ] && [ "$2" -lt "$3" ] && [ "$3" -lt "$4" ]; then
+        pass "F-068 current, then the TSS, then kernel_rsp, then the switch"
+    else
+        fail "F-068 the five writes are out of order: $order"
+    fi
+
+    # PC-13 says the window is indivisible, so no branch may sit between the writes: every
+    # statement in it is one of the four writes, and nothing can divert the CPU out of it
+    local region
+    region=$(printf '%s' "$body" | awk '/me->current = /,/switch_to\(&prev/')
+    local stmts
+    stmts=$(printf '%s' "$region" | grep -c ';')
+    if [ "$stmts" -eq 4 ] && ! printf '%s' "$region" | grep -qE '\b(if|while|for|return)\b'; then
+        pass "F-068 the window holds its four writes and no way out of it"
+    else
+        fail "F-068 the window has $stmts statements or a branch in it"
+    fi
+
+    local cap="$BUILD/ser_sched2.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-068 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f q1)" = "0x1" ]; then
+        pass "F-068 the switch consumed the one entry on the queue"
+    else
+        fail "F-068 q1 $(f q1), expected 1"
+    fi
+}
+
+# F-069: the counter. Two disables nest, the first enable spends one and switches nothing,
+# and the second reaches zero. The demo clears the flag before the pair, so the enable that
+# reaches zero must not switch: that case is F-067's job, here the point is the count.
+unit_f069() {
+    require_tools
+
+    local dir=build/sched2_demo
+    if ! demo_build "$dir" SCHED_SWITCH_DEMO=1; then
+        fail "F-069 the demo image did not build, see $BUILD/sched2_build.log"
+        return
+    fi
+
+    local body="$ROOT/kernel/sched/scheduler.c"
+    # an enable without a matching disable must be dropped, not wrapped: a wrap would leave
+    # the CPU unpreemptible until the counter came all the way back round
+    if awk '/^void preempt_enable\(void\)/,/^}/' "$body" | grep -q 'preempt_count == 0U'; then
+        pass "F-069 an unbalanced enable is ignored instead of wrapping the counter"
+    else
+        fail "F-069 preempt_enable does not guard the zero case"
+    fi
+
+    local cap="$BUILD/ser_sched2.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-069 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f d2)" = "0x2" ]; then
+        pass "F-069 two disables nest to a count of two"
+    else
+        fail "F-069 d2 $(f d2), expected 2"
+    fi
+
+    if [ "$(f e1)" = "0x1" ]; then
+        pass "F-069 the first enable spends one and leaves one"
+    else
+        fail "F-069 e1 $(f e1), expected 1"
+    fi
+
+    if [ "$(f e0)" = "0x0" ]; then
+        pass "F-069 the second enable reaches zero and stops there"
+    else
+        fail "F-069 e0 $(f e0), expected 0"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -8123,10 +8331,14 @@ case "${1:-all}" in
     F-063|f063) unit_f063 ;;
     F-064|f064) unit_f064 ;;
     F-065|f065) unit_f065 ;;
+    F-066|f066) unit_f066 ;;
+    F-067|f067) unit_f067 ;;
+    F-068|f068) unit_f068 ;;
+    F-069|f069) unit_f069 ;;
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f070; unit_f071; unit_f072 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

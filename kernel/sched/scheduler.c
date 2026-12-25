@@ -16,6 +16,7 @@
 #include "heap.h"
 #include "kernel/kernel_main.h"
 #include "runqueue.h"
+#include "gdt_tss.h"
 #include "thread.h"
 
 /* section 7: owned by the scheduler, one per CPU, indexed by cpu_id_t */
@@ -108,4 +109,121 @@ thread_t *scheduler_pick_next(void)
     }
 
     return next;
+}
+
+void scheduler_tick(void)
+{
+    /* the clock first and unconditionally: a tick is a unit of time whether or not
+     * anything is allowed to be preempted for it */
+    __atomic_fetch_add(&g_ticks, 1ULL, __ATOMIC_RELAXED);
+
+    cpu_local_t *me = cpu_current();
+    thread_t *current = (thread_t *)(uintptr_t)me->current;
+
+    if (current == 0) {
+        return;
+    }
+
+    /* the engine is never preempted (ADR-04): its frame is the deadline everything
+     * else is measured against, so a tick that cut it short would be the one
+     * measurement the kernel cannot afford to distort */
+    if (current->priority >= PRIO_ENGINE) {
+        return;
+    }
+
+    if (current->quantum > 0U) {
+        current->quantum--;
+    }
+
+    if (current->quantum == 0U) {
+        /* and nothing else: the switch happens on the way out of whatever disabled
+         * preemption, never here, where the interrupt frame owns the stack */
+        me->flags |= CPU_FLAG_NEED_RESCHED;
+    }
+}
+
+void scheduler_yield(void)
+{
+    cpu_local_t *me = cpu_current();
+    thread_t *current = (thread_t *)(uintptr_t)me->current;
+
+    if (current == 0) {
+        return;
+    }
+
+    /* the idle thread is not a queue entry: it is what the queue answers when it
+     * has nothing, and putting it back would make it compete with real work */
+    if (current != (thread_t *)(uintptr_t)me->idle_thread) {
+        current->state = THREAD_READY;
+        current->quantum = QUANTUM_TICKS;
+        scheduler_enqueue(current);
+    }
+
+    me->flags &= ~CPU_FLAG_NEED_RESCHED;
+
+    scheduler_switch(scheduler_pick_next());
+}
+
+void scheduler_switch(thread_t *next)
+{
+    GEOS_ASSERT(next != 0);
+
+    cpu_local_t *me = cpu_current();
+    thread_t *prev = (thread_t *)(uintptr_t)me->current;
+
+    if (next == prev) {
+        /* the common case, and the reason a yield on an idle CPU costs nothing: the
+         * queue was empty, the answer is the thread already running, and no stack
+         * moves */
+        next->state = THREAD_RUNNING;
+        return;
+    }
+
+    /* the stack top the thread starts at, derived the same way scheduler_init does:
+     * one expression, so the two cannot drift */
+    const uint64_t top = next->kernel_stack_base + THREAD_KSTACK_SIZE;
+
+    next->state = THREAD_RUNNING;
+
+    /* the five writes of PC-13, in the order the sheet gives them, and interrupted
+     * by nothing: current first so that anything reading cpu_local already knows
+     * who owns the CPU, then the two hardware copies of the kernel stack -- the TSS
+     * one for a Ring 3 entry, the cpu_local one for a syscall -- and only then the
+     * switch, whose own two writes (RSP and RIP) complete the handover. */
+    me->current = (uint64_t)(uintptr_t)next;
+    tss_set_rsp0((cpu_id_t)me->cpu_index, top);
+    me->kernel_rsp = top;
+
+    switch_to(&prev->context, &next->context);
+
+    /* reaching here means some later switch came back to this thread, and by then
+     * every write above has already been redone on its behalf */
+}
+
+void preempt_disable(void)
+{
+    cpu_local_t *me = cpu_current();
+
+    if (me->preempt_count != UINT32_MAX) {
+        me->preempt_count++;
+    }
+}
+
+void preempt_enable(void)
+{
+    cpu_local_t *me = cpu_current();
+
+    /* an enable without a matching disable would wrap the counter to four billion
+     * and leave the CPU unpreemptible for the life of the machine: ignoring it
+     * costs one branch and keeps a mistake local */
+    if (me->preempt_count == 0U) {
+        return;
+    }
+
+    me->preempt_count--;
+
+    if (me->preempt_count == 0U && (me->flags & CPU_FLAG_NEED_RESCHED) != 0U) {
+        me->flags &= ~CPU_FLAG_NEED_RESCHED;
+        scheduler_yield();
+    }
 }

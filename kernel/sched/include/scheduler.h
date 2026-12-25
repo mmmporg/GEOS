@@ -98,4 +98,36 @@ void scheduler_enqueue(thread_t *thread);
  * scheduler_init has returned for this CPU. */
 thread_t *scheduler_pick_next(void);
 
+/* F-066. One timer tick on the running thread. It decrements the quantum, and when
+ * that reaches zero it does nothing but raise CPU_FLAG_NEED_RESCHED: a handler
+ * that switched stacks would save a context on a stack the interrupt frame is
+ * already using (EP-08). The flag is honoured by preempt_enable, or by the next
+ * yield, which is the earliest moment the CPU is not holding a handler's frame.
+ * An engine thread is never preempted (ADR-04), so it is not even counted. */
+void scheduler_tick(void);
+
+/* F-067. Puts the running thread back at the end of its priority with a fresh
+ * quantum and switches immediately. The idle thread is not put back: it is the
+ * answer to an empty queue, never an entry in it. */
+void scheduler_yield(void);
+
+/* F-068. The one place a CPU changes thread. The five writes -- current, the TSS
+ * RSP0, cpu_local.kernel_rsp, and the two the switch itself makes, RSP and RIP --
+ * are indissociable (PC-13): between the first and the last, the stack saved is
+ * one thread's and the current pointer names another, so nothing may interrupt
+ * this. That is also why the TSS is written before the switch and not after: a
+ * Ring 3 entry arriving in the window would push its frame onto the stack of the
+ * thread that is leaving. */
+void scheduler_switch(thread_t *next);
+
+/* F-069. Disabling preemption is a counter, not a flag: nesting is normal, and
+ * only the decrement that reaches zero may switch. Enabling with the counter
+ * already at zero is ignored rather than wrapped, since wrapping would leave the
+ * CPU permanently unpreemptible. */
+void preempt_disable(void);
+void preempt_enable(void);
+
+/* F-066's monotone tick counter (section 7), the clock SYS_CLOCK reads. */
+extern uint64_t g_ticks;
+
 #endif /* GEOS_SCHEDULER_H */

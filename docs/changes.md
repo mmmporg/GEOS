@@ -2584,3 +2584,69 @@ loses or reorders an element is the only way that sequence can fail to appear.
 
 Thirty nine checks over nine units, three demo images, no full suite -- the
 module is not finished until F-069, so `all` waits for it.
+## F-066 to F-069, the tick that only marks and the switch that is the whole scheduler
+
+The scheduling module closes with the four units that actually move a CPU: a tick that
+decides nothing, a yield that decides at once, the one function allowed to change thread,
+and the counter that says whether it may happen at all.
+
+**F-066 `scheduler_tick`.** Increments `g_ticks` first and unconditionally, because a tick is
+a unit of time whether or not anything may be preempted for it, then decrements the running
+thread's quantum and, at zero, does nothing but raise `CPU_FLAG_NEED_RESCHED`. EP-08 forbids
+the switch here and the reason is mechanical: `switch_to` saves a context at the current
+RSP, and inside an interrupt handler the current RSP is the handler's frame, so the context
+saved would be a frame that stops existing on `iretq`. An engine thread (`priority >=
+PRIO_ENGINE`) is not even counted: its frame is the deadline the rest of the kernel is
+measured against.
+
+`CPU_FLAG_NEED_RESCHED` did not exist. Section 3.4 names the flag but F-019 only ever wrote
+BSP, ONLINE and IDLE, so the four bits now live together in `cpu_local.h`, in the order the
+sheet gives them.
+
+`g_ticks` needed an owner, and section 7 gives it a file: `kernel/sched/game_tick.c`, one
+definition, deliberately not owned by the scheduler.
+
+**F-067 `scheduler_yield`.** Puts the caller back at the end of its priority with a fresh
+quantum and switches immediately. The idle thread is not put back: it is the answer to an
+empty queue, never an entry in it, and requeueing it would make it compete with real work.
+
+**F-068 `scheduler_switch`.** The five writes of PC-13, in the order of the sheet: `current`,
+then `tss_set_rsp0`, then `cpu_local.kernel_rsp`, then the two `switch_to` makes itself. The
+TSS comes before the switch and not after for a reason worth writing down: a Ring 3 entry
+arriving between the two would push its frame onto the stack of the thread that is leaving.
+The window holds four statements and no branch, and a unit test reads the source to check
+exactly that, since the fault it prevents cannot be provoked from a demo that stays in Ring 0.
+
+**F-069 `preempt_disable` / `preempt_enable`.** A counter, since nesting is normal. The
+decrement that reaches zero honours a pending flag by yielding; an enable with the counter
+already at zero is ignored rather than wrapped, because a wrap leaves the CPU unpreemptible
+for the life of the machine.
+
+**One correction to the sheet, for F-078.** `switch_to` writes the return address at `[rsp]`
+and then pops it, so a hand-built context must start at `stack_top - 8`, not at `stack_top`:
+starting at the top writes eight bytes past the end of the allocation before the `ret` brings
+RSP back to the top, which is the empty-stack convention. `thread_create` will have to build
+its first context that way. The demo does, and documents it at the store.
+
+The demo, `demo_sched2.asm`, is the part that proves the handover really happens. It builds a
+thread B with a stack and an entry point and nothing else, yields to it, and B hands the CPU
+back to the idle thread; everything after the yield in the harness runs only because that
+second switch returned. Thirteen values, all green on the first run:
+
+`q1 0x1  ran 0x1  back_tid 0x0  b_state 0x3  tq 0x0  tf 0x8  gt 0x2  eq 0x5  ef 0x0  d2 0x2
+e1 0x1  e0 0x0  clean 0x1`
+
+Two harness mistakes worth keeping in mind, both caught by the demo itself: a trampoline
+cannot read its thread through a callee-saved register, because the context it arrives with
+was zeroed and `r12` is therefore null (the first version wrote `ZOMBIE` to address 4); and a
+32-bit field read as `mov rax, [rax + 0]` picks up the neighbouring `state` in the upper half,
+which is how `tid` came back as `0x100000000`.
+
+**Fifteen checks, five / three / three / four.** The module is complete: the scheduler can be
+ticked, yielded, switched and masked, and the whole suite is run against it (see the next
+entry for the result).
+
+Also in this block: `Makefile` gains the `SCHED_SWITCH_DEMO` define and
+`kernel_entry.asm` the matching call; the demo is assembled into every image and harmless
+when its define is absent, but the object must be rebuilt when the define changes, since
+`make` does not track `ASFLAGS` in its dependencies.
