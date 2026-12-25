@@ -41,6 +41,9 @@ _Static_assert(offsetof(cpu_local_t, preempt_count) == 56, "CPU_PREEMPT");
 /* one block per CPU, defined in cpu_local.c */
 extern cpu_local_t g_cpu_locals[];
 
+/* one bit per CPU that has run cpu_local_init (section 7) */
+extern uint32_t g_cpus_online;
+
 /* Fill the block of one CPU, zero first so that no field is left to a previous
  * life, then point GS at it: GS_BASE and KERNEL_GS_BASE are written with the
  * same value, which is the truth until Ring 3 exists and swapgs has two

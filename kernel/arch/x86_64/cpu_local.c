@@ -20,6 +20,14 @@
  * on every syscall entry. */
 cpu_local_t g_cpu_locals[MAX_CPUS] __attribute__((aligned(64)));
 
+/* Section 7: the set of CPUs that have run cpu_local_init, one bit each. The
+ * scheduler needs it to tell "this CPU exists" from "this number is inside the
+ * array" -- the two are not the same thing on a machine that has brought up one
+ * AP out of eight, and a thread pinned to a CPU that never came up has to be
+ * adopted rather than queued for ever. Atomic because APs raise their own bit
+ * from their own CPU. */
+uint32_t g_cpus_online;
+
 /* CPUID.01H:EBX[31:24]. Valid on every x86_64 that has an APIC, which is every
  * one this kernel will ever run on. */
 static uint32_t initial_apic_id(void)
@@ -61,6 +69,8 @@ void cpu_local_init(cpu_id_t cpu_id)
     /* both halves of the GS pair point at the same block: at boot there is no
      * Ring 3, so swapgs would swap two identical values, which is precisely why
      * it is safe to arm it this early */
+    __atomic_fetch_or(&g_cpus_online, 1U << (uint32_t)cpu_id, __ATOMIC_RELEASE);
+
     msr_write(MSR_GS_BASE, (uint64_t)(uintptr_t)self);
     msr_write(MSR_KERNEL_GS_BASE, (uint64_t)(uintptr_t)self);
 }

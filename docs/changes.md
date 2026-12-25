@@ -2503,3 +2503,84 @@ unused bytes at the end ended up in one. `clean 0x1`.
 Eight checks, one build, one run. With this unit the memory section is complete: thirty
 seven units from the frame allocator that reads the firmware map to an allocator that gives
 the byte back, and the arena is one block again after every demo runs.
+## F-060 to F-065, F-070 to F-072, the queue that decides and the ring that refuses
+
+The scheduling section, up to but not including the switch. Two structures, nine
+units, and three numbers in the sheet that cannot all be true.
+
+The runqueue is sixty four heads and one bitmap, and the bitmap is not an
+optimisation but the index: choosing what runs next is one `bsr` and a pointer
+bump, which is the only shape that satisfies "the engine's frame budget decides
+every choice". A list that becomes empty clears its bit inside the same critical
+section that removed its last thread, so the bitmap can never promise a list with
+nothing in it -- that is the invariant the whole structure rests on, and it is
+what the demo measures rather than the trivial round trip: `bm 0xa0` for
+priorities five and seven, `bm_mid 0x20` once the urgent one has been taken,
+`bm_end 0x0` when the queue drains.
+
+The order inside one priority is where the sheet contradicts itself. F-061 says
+"insertion en tete de la priorite", F-062 pops the head, and F-067 puts the
+running thread back. Read literally, that is a stack: the thread that just ran
+returns to the head and is chosen again for ever, and every other thread of that
+priority starves. F-065 promises a round robin, and a FIFO is the only ordering
+that keeps the promise -- the head is the oldest, a push appends. So the push
+appends, at the cost of a walk bounded by `MAX_THREADS`, which is sixty four.
+That trade is written in the header, because the next person to read F-061 will
+wonder why the code does the opposite of the sentence.
+
+Three numbers of the sheet are arithmetically impossible, and the honest thing is
+to say so in the file that asserts them rather than to quietly round:
+
+- `thread_t` is given 128 bytes with the context at 48. The nine fields it lists
+  need 144. The context stays at 48, where the sheet puts it twice and where
+  `switch_to` needs it, and the two Ring 3 fields move behind the queue links, so
+  the size is 144 -- rounded to 192 by the sheet's own 64-byte alignment. 128
+  would require deleting two fields.
+- `runqueue_t` is given 528 bytes, 64 byte aligned. Aligning an object to a line
+  rounds its size to a multiple of that line, so 528 becomes 576; the field
+  offsets (8, 520, 524) are the sheet's, and those are what the scheduler reads.
+- `ring_queue_t` is given 64 bytes with `head` "aligned 64". A field cannot begin
+  at offset 64 inside a 64-byte structure. The intent -- the producer's index and
+  the consumer's index must not share a cache line, or every push invalidates the
+  line the consumer polls -- is what is kept: `head` alone at 64, `tail` at 68,
+  the object 128 bytes, a line pair of which the first line is read-mostly.
+
+Sizes get decided by the compiler here, not by a comment, so all three are
+`_Static_assert`s: `thread_t` 192, `runqueue_t` 576, `ring_queue_t` 128, plus
+every field offset the two demos and the future assembly read.
+
+The priority scale has the same problem in a different place. Section 3.8 gives
+128 levels with `PRIO_IDLE 0`, `PRIO_NORMAL 96`, `PRIO_ENGINE 127`, then says v1
+uses one `u64` of bitmap with `PRIO_ENGINE` at 63 -- and 96 and 127 do not fit in
+sixty four bits. The structure settles it: sixty four levels. The two non-zero
+levels follow the proportion the sheet's note implies, halved: `PRIO_NORMAL`
+48, `PRIO_ENGINE` 63, `PRIO_IDLE` 0. The names are the sheet's; only the numbers
+are reduced to what the bitmap can address.
+
+`g_cpus_online` did not exist. Section 7 lists it, F-019 was supposed to fill it,
+and nothing did -- which the scheduler made visible: a thread pinned to CPU 9 on a
+machine that has only brought up CPU 0 was accepted by the queue, since 9 is a
+legal array index, and would have sat there for ever. The fix is the one the
+sheet already asked for: `cpu_local_init` raises a bit with `__atomic_fetch_or`,
+and `scheduler_enqueue` adopts the caller's CPU when the bit is absent, correcting
+the affinity field so the next enqueue needs no second guess. The demo caught it
+with `cnt 0x3` where four threads had been queued; the assertion that would have
+caught it without a demo is the one now in the test, `cnt 0x4`.
+
+The idle thread is where F-059 gets its first real caller. `scheduler_init`
+allocates the thread and then its sixteen kilobyte stack, and gives the thread
+back when the stack cannot be had: a failure path that leaks is a failure path
+that hides the second failure, and the arena is only two hundred and fifty six
+kibibytes.
+
+The ring is the interrupt-safe half: a producer that finds it full answers
+`GEO_FALSE`, because inside a handler there is no one to wait for. The two
+barriers are the correctness argument and nothing else is -- a payload written
+before the release on `head`, a consumer that reads `head` with acquire, then the
+mirror image on `tail`. The demo fills four slots, refuses the fifth
+(`full 0x0`), empties half, refills past the end of the buffer, and then reads
+everything back in order: `p3 0xa3`, `p4 0xa4`, `p5 0xb1`, `p6 0xb2`. A wrap that
+loses or reorders an element is the only way that sequence can fail to appear.
+
+Thirty four checks over nine units, three demo images, no full suite -- the
+module is not finished until F-069, so `all` waits for it.

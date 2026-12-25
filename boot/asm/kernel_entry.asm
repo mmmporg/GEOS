@@ -199,6 +199,15 @@ extern demo_heap_run
 %ifdef KFREE_DEMO
 extern demo_kfree_run
 %endif
+%ifdef RUNQUEUE_DEMO
+extern demo_runqueue_run
+%endif
+%ifdef SCHED_DEMO
+extern demo_sched_run
+%endif
+%ifdef RINGQ_DEMO
+extern demo_ringq_run
+%endif
 
 section .text
 kernel_entry:
@@ -489,6 +498,18 @@ kernel_entry:
 %ifdef KFREE_DEMO
     ; test build only: free a run of neighbours and check the merges in the headers
     call demo_kfree_run
+%endif
+%ifdef RUNQUEUE_DEMO
+    ; test build only: the bitmap of the runqueue and the order it hands threads back
+    call demo_runqueue_run
+%endif
+%ifdef SCHED_DEMO
+    ; test build only: the idle thread, affinity, and the pick order
+    call demo_sched_run
+%endif
+%ifdef RINGQ_DEMO
+    ; test build only: a ring that fills, refuses, and wraps
+    call demo_ringq_run
 %endif
 
     mov rdi, rbx

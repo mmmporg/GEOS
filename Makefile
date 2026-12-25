@@ -18,7 +18,7 @@ BUILD := build
 INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ikernel/arch/x86_64/syscall/include \
             -Ikernel/arch/x86_64/interrupts/include \
-            -Ikernel/sched/include -Ikernel/mm/include -Ikernel/drivers/io/include \
+            -Ikernel/sched/include -Ikernel/exec/include -Ikernel/mm/include -Ikernel/drivers/io/include \
             -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
@@ -122,6 +122,11 @@ ASFLAGS  += $(if $(UACCESS_DEMO),-DUACCESS_DEMO)
 ASFLAGS  += $(if $(HEAP_DEMO),-DHEAP_DEMO)
 # test only switch: free neighbours, read the merge out of the headers, and reallocate
 ASFLAGS  += $(if $(KFREE_DEMO),-DKFREE_DEMO)
+# test only switches: the runqueue bitmap and its order, the idle thread and the pick
+# order, and a ring that fills, refuses and wraps
+ASFLAGS  += $(if $(RUNQUEUE_DEMO),-DRUNQUEUE_DEMO)
+ASFLAGS  += $(if $(SCHED_DEMO),-DSCHED_DEMO)
+ASFLAGS  += $(if $(RINGQ_DEMO),-DRINGQ_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

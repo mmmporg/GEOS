@@ -1,11 +1,27 @@
-/* GEOS scheduler types, ABI between C and switch.asm.
- * F-011 needs exactly one structure: context_t. thread_t, runqueue_t and the
- * policy live in their own units, nothing of them is written yet. */
+/* The scheduler: priorities, the runqueue it feeds, and what a switch means.
+ *
+ * This header holds the pieces F-060 to F-069 need in common -- the context a
+ * switch saves, the queue threads block on, and the priority scale -- plus the
+ * prototypes of the scheduling units written so far. The context and switch_to
+ * come from F-011 and are frozen: nothing below moves them.
+ *
+ * The scale of the reference sheet (section 3.8) is 128 levels, with
+ * PRIO_IDLE 0, PRIO_NORMAL 96, PRIO_ENGINE 127; the same row then says that v1
+ * uses a single u64 bitmap with PRIO_ENGINE at 63. Both cannot hold, since 96
+ * and 127 do not fit in 64 bits. The structure settles it: runqueue_t is one
+ * u64 and sixty four heads, so v1 has sixty four levels. The two non-zero levels
+ * follow the proportion the sheet's own note implies, halved: PRIO_NORMAL
+ * 96/128 becomes 48/64, and PRIO_ENGINE follows the note to 63. The names are
+ * the sheet's, only the numbers are reduced to what the bitmap can address. */
 
 #ifndef GEOS_SCHEDULER_H
 #define GEOS_SCHEDULER_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+#include "status.h"
+#include "types.h"
 
 /* the frozen save area of switch_to: the six callee-saved registers, then the
  * stack pointer, then the return address. 64 bytes, 16 byte aligned so it can
@@ -25,8 +41,61 @@ _Static_assert(sizeof(context_t) == 64, "context_t must stay 64 bytes");
 _Static_assert(__builtin_offsetof(context_t, rsp) == 48, "context_t rsp must sit at 48");
 _Static_assert(__builtin_offsetof(context_t, rip) == 56, "context_t rip must sit at 56");
 
+/* one thread_t exists per thread; a queue only ever holds the pointer, so the
+ * tag is enough here and thread.h does not have to be included first */
+typedef struct thread thread_t;
+
+/* A set of threads waiting for one event. Linked through thread_t.next, so a
+ * thread waits on one queue at a time, which is what lets F-080 and F-081 stay
+ * two functions instead of a graph. The sheet says 32 bytes; a pointer, a count
+ * and a lock are 16, and nothing in the sheet asks for a field this unit does
+ * not need, so the smaller number is the true one. */
+typedef struct wait_queue {
+    thread_t *head;
+    uint32_t count;
+    uint32_t lock;
+} wait_queue_t;
+
+_Static_assert(sizeof(wait_queue_t) == 16, "wait_queue_t is a pointer, a count and a lock");
+
+/* section 3.8, reduced to the 64 levels a single u64 can address */
+#define MAX_PRIORITIES 64U
+#define PRIO_IDLE      0U
+#define PRIO_NORMAL    48U
+#define PRIO_ENGINE    63U
+
+_Static_assert(PRIO_ENGINE < MAX_PRIORITIES, "PRIO_ENGINE has to be addressable");
+_Static_assert(PRIO_IDLE < PRIO_NORMAL && PRIO_NORMAL < PRIO_ENGINE, "priority order");
+
+/* a normal thread gets four ticks before the flag is raised; an engine thread
+ * gets none, because it is never preempted, it yields (ADR-04) */
+#define QUANTUM_TICKS 4U
+
+/* four pages: deep enough for the worst path a syscall can take, and one number
+ * that the TSS write and thread_create both derive the stack top from */
+#define THREAD_KSTACK_SIZE 16384U
+
+#define MAX_THREADS 64U
+
 /* F-011, RDI is prev and RSI is next, System V. Never inline, never reordered:
  * the compiler must not assume anything about the stack across the call. */
 void switch_to(context_t *prev, context_t *next);
+
+/* F-063. Builds the idle thread of one CPU, initialises its runqueue, and leaves
+ * preempt_count at zero. Called once per CPU, from the boot path. GEO_E_NOMEM
+ * when the thread or its stack cannot be had -- the two allocations this unit
+ * makes are the only ones that can fail. */
+geos_status_t scheduler_init(cpu_id_t cpu);
+
+/* F-064. Puts the thread on the runqueue of the CPU it is pinned to. A thread
+ * whose cpu is not a real CPU goes on the caller's queue: the alternative is
+ * dropping it silently, and a thread that exists but never runs is a deadlock
+ * nobody can see. */
+void scheduler_enqueue(thread_t *thread);
+
+/* F-065. The most urgent runnable thread of this CPU, taken out of its queue, or
+ * the idle thread of this CPU when there is nothing to run. Never null once
+ * scheduler_init has returned for this CPU. */
+thread_t *scheduler_pick_next(void);
 
 #endif /* GEOS_SCHEDULER_H */

@@ -7580,6 +7580,483 @@ unit_f059() {
     fi
 }
 
+# F-060 to F-065 and F-070 to F-072 read three demo images, one per group. The build
+# tree of a variant is reused between runs, so only the first unit of a group pays for
+# the compile; the others pay for one QEMU start.
+demo_build() {
+    local dir=$1
+    shift
+    wipe "$dir"
+    make "$@" BUILD="$dir" iso > "$BUILD/$(basename "$dir")_build.log" 2>&1
+}
+
+demo_run() {
+    local dir=$1
+    local cap=$2
+    local marker=$3
+
+    qemu_until "$cap" "$marker" 120 \
+        -machine q35 -m 512M -cdrom "$dir/geos.iso" -boot d -display none -no-reboot
+    [ -s "$cap" ] || return 1
+    tr -d '\r' < "$cap" > "$cap.clean"
+    return 0
+}
+
+unit_f060() {
+    require_tools
+
+    local dir=build/runq_demo
+    if ! demo_build "$dir" RUNQUEUE_DEMO=1; then
+        fail "F-060 the demo image did not build, see $BUILD/runq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "runqueue_init" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-060 runqueue_init is not a published function with a body"
+        return
+    fi
+    pass "F-060 runqueue_init is published"
+
+    # the three fields the structure has, and every head, since a list that survives an
+    # init is a thread from a previous life being handed out
+    local head="$ROOT/kernel/sched/include/runqueue.h"
+    if grep -q 'every bit clear, every head null' "$head"; then
+        pass "F-060 the header states the four things the init has to clear"
+    else
+        fail "F-060 the header does not state what the init clears"
+    fi
+
+    local body="$ROOT/kernel/sched/runqueue.c"
+    if grep -q 'queue->bitmap = 0;' "$body" && grep -q 'queue->count = 0;' "$body" \
+       && grep -q 'queue->lock = 0;' "$body" && grep -q 'queue->head\[prio\] = 0;' "$body"; then
+        pass "F-060 the body clears the bitmap, the count, the lock and every head"
+    else
+        fail "F-060 the body does not clear one of the four"
+    fi
+
+    local cap="$BUILD/ser_runq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-060 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f bm0)" = "0x0" ] && [ "$(f cnt0)" = "0x0" ]; then
+        pass "F-060 a fresh queue has an empty bitmap and a zero count"
+    else
+        fail "F-060 bm0 $(f bm0), cnt0 $(f cnt0)"
+    fi
+}
+
+unit_f061() {
+    require_tools
+
+    local dir=build/runq_demo
+    if ! demo_build "$dir" RUNQUEUE_DEMO=1; then
+        fail "F-061 the demo image did not build, see $BUILD/runq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "runqueue_push" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-061 runqueue_push is not a published function with a body"
+        return
+    fi
+    pass "F-061 runqueue_push is published"
+
+    # the ordering decision is the interesting half of this unit, so the header has to
+    # carry the reason and the body has to carry the walk that implements it
+    local head="$ROOT/kernel/sched/include/runqueue.h"
+    if grep -q 'a FIFO is the only ordering that' "$head"; then
+        pass "F-061 the header says why the push appends instead of prepending"
+    else
+        fail "F-061 the header does not justify the order"
+    fi
+
+    local body="$ROOT/kernel/sched/runqueue.c"
+    if grep -q 'tail->next = thread;' "$body" && grep -q 'queue->bitmap |= GEOS_BIT(prio);' "$body"; then
+        pass "F-061 the body appends at the tail and raises the priority bit"
+    else
+        fail "F-061 the body does not append or does not raise the bit"
+    fi
+
+    local cap="$BUILD/ser_runq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-061 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    # priorities 5 and 7 are in use, so exactly bits 5 and 7 are set
+    if [ "$(f bm)" = "0xa0" ] && [ "$(f cnt)" = "0x3" ]; then
+        pass "F-061 three pushes set bits 5 and 7 and count three"
+    else
+        fail "F-061 bm $(f bm), cnt $(f cnt)"
+    fi
+}
+
+unit_f062() {
+    require_tools
+
+    local dir=build/runq_demo
+    if ! demo_build "$dir" RUNQUEUE_DEMO=1; then
+        fail "F-062 the demo image did not build, see $BUILD/runq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "runqueue_pop_highest" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-062 runqueue_pop_highest is not a published function with a body"
+        return
+    fi
+    pass "F-062 runqueue_pop_highest is published"
+
+    # one instruction's worth of work, so the source has to use the builtin that becomes
+    # bsr and not a loop over sixty four heads
+    local body="$ROOT/kernel/sched/runqueue.c"
+    if grep -q '__builtin_clzll(queue->bitmap)' "$body"; then
+        pass "F-062 the highest priority comes from the bitmap, not from a scan"
+    else
+        fail "F-062 the body does not read the priority out of the bitmap"
+    fi
+
+    local head="$ROOT/kernel/sched/include/runqueue.h"
+    if grep -q 'Null when the queue is empty' "$head"; then
+        pass "F-062 the header states the empty answer is null"
+    else
+        fail "F-062 the header does not state the empty answer"
+    fi
+
+    local cap="$BUILD/ser_runq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-062 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f p1)" = "0x3" ] && [ "$(f bm_mid)" = "0x20" ]; then
+        pass "F-062 the urgent thread comes out first and its bit leaves with it"
+    else
+        fail "F-062 p1 $(f p1), bm_mid $(f bm_mid)"
+    fi
+
+    if [ "$(f p2)" = "0x1" ] && [ "$(f p3)" = "0x2" ]; then
+        pass "F-062 two threads of one priority come out in arrival order"
+    else
+        fail "F-062 p2 $(f p2), p3 $(f p3)"
+    fi
+
+    if [ "$(f empty)" = "0x0" ] && [ "$(f bm_end)" = "0x0" ] && [ "$(f cnt_end)" = "0x0" ]; then
+        pass "F-062 an empty queue answers null and leaves nothing set"
+    else
+        fail "F-062 empty $(f empty), bm_end $(f bm_end), cnt_end $(f cnt_end)"
+    fi
+}
+
+unit_f063() {
+    require_tools
+
+    local dir=build/sched_demo
+    if ! demo_build "$dir" SCHED_DEMO=1; then
+        fail "F-063 the demo image did not build, see $BUILD/sched_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "scheduler_init" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-063 scheduler_init is not a published function with a body"
+        return
+    fi
+    pass "F-063 scheduler_init is published"
+
+    # the failure path is part of the contract: NOMEM comes back with nothing leaked
+    local body="$ROOT/kernel/sched/scheduler.c"
+    if grep -q 'kfree(idle);' "$body" && grep -q 'GEOS_ASSERT(cpu < MAX_CPUS);' "$body"; then
+        pass "F-063 a failed stack allocation gives the idle thread back"
+    else
+        fail "F-063 the failure path does not release the idle thread"
+    fi
+
+    local cap="$BUILD/ser_sched.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-063 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f st)" = "0x0" ] && [ "$(f idle_nz)" = "0x1" ]; then
+        pass "F-063 the init succeeds and the idle thread exists"
+    else
+        fail "F-063 st $(f st), idle_nz $(f idle_nz)"
+    fi
+
+    if [ "$(f cur_idle)" = "0x1" ] && [ "$(f q0)" = "0x0" ] && [ "$(f pc)" = "0x0" ]; then
+        pass "F-063 the idle thread is current, its queue is empty, preemption is open"
+    else
+        fail "F-063 cur_idle $(f cur_idle), q0 $(f q0), pc $(f pc)"
+    fi
+}
+
+unit_f064() {
+    require_tools
+
+    local dir=build/sched_demo
+    if ! demo_build "$dir" SCHED_DEMO=1; then
+        fail "F-064 the demo image did not build, see $BUILD/sched_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "scheduler_enqueue" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-064 scheduler_enqueue is not a published function with a body"
+        return
+    fi
+    pass "F-064 scheduler_enqueue is published"
+
+    # an affinity that names a CPU which was never brought up is the case that would
+    # otherwise queue a thread on a list nothing drains
+    local body="$ROOT/kernel/sched/scheduler.c"
+    if grep -q 'g_cpus_online & (1U << cpu)' "$body"; then
+        pass "F-064 the body asks whether the CPU is online, not only whether it fits"
+    else
+        fail "F-064 the body does not check the online set"
+    fi
+
+    local cap="$BUILD/ser_sched.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-064 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    # three threads name CPU 0, the fourth names CPU 9 which was never initialised: all
+    # four have to be on the queue of CPU 0
+    if [ "$(f cnt)" = "0x4" ]; then
+        pass "F-064 a thread pinned to a CPU that never came up is adopted, all four queue"
+    else
+        fail "F-064 cnt $(f cnt)"
+    fi
+}
+
+unit_f065() {
+    require_tools
+
+    local dir=build/sched_demo
+    if ! demo_build "$dir" SCHED_DEMO=1; then
+        fail "F-065 the demo image did not build, see $BUILD/sched_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "scheduler_pick_next" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-065 scheduler_pick_next is not a published function with a body"
+        return
+    fi
+    pass "F-065 scheduler_pick_next is published"
+
+    local body="$ROOT/kernel/sched/scheduler.c"
+    if grep -q 'me->idle_thread;' "$body"; then
+        pass "F-065 the empty queue falls back to the idle thread of this CPU"
+    else
+        fail "F-065 the body has no idle fallback"
+    fi
+
+    local cap="$BUILD/ser_sched.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-065 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f h1)" = "0xd" ]; then
+        pass "F-065 priority 60 is chosen before the two at 48"
+    else
+        fail "F-065 h1 $(f h1)"
+    fi
+
+    if [ "$(f n1)" = "0xb" ] && [ "$(f n2)" = "0xc" ] && [ "$(f n3)" = "0xe" ]; then
+        pass "F-065 the two equals keep arrival order, the adopted thread comes last"
+    else
+        fail "F-065 n1 $(f n1), n2 $(f n2), n3 $(f n3)"
+    fi
+
+    if [ "$(f back)" = "0x0" ]; then
+        pass "F-065 with nothing runnable the idle thread is the answer"
+    else
+        fail "F-065 back $(f back)"
+    fi
+}
+
+unit_f070() {
+    require_tools
+
+    local dir=build/ringq_demo
+    if ! demo_build "$dir" RINGQ_DEMO=1; then
+        fail "F-070 the demo image did not build, see $BUILD/ringq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "ring_queue_init" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-070 ring_queue_init is not a published function with a body"
+        return
+    fi
+    pass "F-070 ring_queue_init is published"
+
+    # the mask is the indexing scheme, so a capacity that is not a power of two has to be
+    # refused rather than rounded
+    local body="$ROOT/kernel/sched/ring_queue.c"
+    if grep -q 'capacity & (capacity - 1U)' "$body" && grep -q 'return GEO_E_INVAL;' "$body"; then
+        pass "F-070 a capacity that is not a power of two is refused"
+    else
+        fail "F-070 the body does not test the power of two"
+    fi
+
+    local cap="$BUILD/ser_ringq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-070 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f bad_cap)" = "0xffffffffffffffff" ] && [ "$(f empty_init)" = "0xffffffffffffffff" ]; then
+        pass "F-070 three slots and zero slots are both refused with E_INVAL"
+    else
+        fail "F-070 bad_cap $(f bad_cap), empty_init $(f empty_init)"
+    fi
+
+    if [ "$(f ok)" = "0x0" ] && [ "$(f mask)" = "0x3" ]; then
+        pass "F-070 four slots initialise, and the mask is capacity minus one"
+    else
+        fail "F-070 ok $(f ok), mask $(f mask)"
+    fi
+}
+
+unit_f071() {
+    require_tools
+
+    local dir=build/ringq_demo
+    if ! demo_build "$dir" RINGQ_DEMO=1; then
+        fail "F-071 the demo image did not build, see $BUILD/ringq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "ring_queue_push" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-071 ring_queue_push is not a published function with a body"
+        return
+    fi
+    pass "F-071 ring_queue_push is published"
+
+    # the payload has to be in memory before the index that names it, and the full case
+    # has to be a refusal because this runs in a handler
+    local body="$ROOT/kernel/sched/ring_queue.c"
+    if grep -q '__ATOMIC_RELEASE' "$body" && grep -q 'head - tail >= queue->capacity' "$body"; then
+        pass "F-071 the head is published with release, and a full ring refuses"
+    else
+        fail "F-071 the body lacks the release or the full test"
+    fi
+
+    local cap="$BUILD/ser_ringq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-071 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f pushed)" = "0x1" ] && [ "$(f full)" = "0x0" ]; then
+        pass "F-071 a push into a free slot succeeds, the fifth push into four slots does not"
+    else
+        fail "F-071 pushed $(f pushed), full $(f full)"
+    fi
+
+    if [ "$(f refill)" = "0x1" ]; then
+        pass "F-071 slots freed by a pop are usable again"
+    else
+        fail "F-071 refill $(f refill)"
+    fi
+}
+
+unit_f072() {
+    require_tools
+
+    local dir=build/ringq_demo
+    if ! demo_build "$dir" RINGQ_DEMO=1; then
+        fail "F-072 the demo image did not build, see $BUILD/ringq_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "ring_queue_pop" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-072 ring_queue_pop is not a published function with a body"
+        return
+    fi
+    pass "F-072 ring_queue_pop is published"
+
+    local body="$ROOT/kernel/sched/ring_queue.c"
+    if grep -q '__ATOMIC_ACQUIRE' "$body" && grep -q 'tail == head' "$body"; then
+        pass "F-072 the head is read with acquire, and an empty ring refuses"
+    else
+        fail "F-072 the body lacks the acquire or the empty test"
+    fi
+
+    local cap="$BUILD/ser_ringq.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-072 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f p1)" = "0xa1" ] && [ "$(f p2)" = "0xa2" ]; then
+        pass "F-072 the two oldest elements come out first"
+    else
+        fail "F-072 p1 $(f p1), p2 $(f p2)"
+    fi
+
+    # the second half of the run crosses the end of the buffer, so the four values that
+    # come back prove the mask wraps without losing or reordering anything
+    if [ "$(f p3)" = "0xa3" ] && [ "$(f p4)" = "0xa4" ] && [ "$(f p5)" = "0xb1" ] \
+       && [ "$(f p6)" = "0xb2" ]; then
+        pass "F-072 the ring wraps and still returns every element in order"
+    else
+        fail "F-072 p3 $(f p3), p4 $(f p4), p5 $(f p5), p6 $(f p6)"
+    fi
+
+    if [ "$(f empty)" = "0x0" ] && [ "$(f clean)" = "0x1" ]; then
+        pass "F-072 a pop on an empty ring refuses, and the run ends clean"
+    else
+        fail "F-072 empty $(f empty), clean $(f clean)"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -7640,7 +8117,16 @@ case "${1:-all}" in
     F-057|f057) unit_f057 ;;
     F-058|f058) unit_f058 ;;
     F-059|f059) unit_f059 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059 ;;
+    F-060|f060) unit_f060 ;;
+    F-061|f061) unit_f061 ;;
+    F-062|f062) unit_f062 ;;
+    F-063|f063) unit_f063 ;;
+    F-064|f064) unit_f064 ;;
+    F-065|f065) unit_f065 ;;
+    F-070|f070) unit_f070 ;;
+    F-071|f071) unit_f071 ;;
+    F-072|f072) unit_f072 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f070; unit_f071; unit_f072 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
