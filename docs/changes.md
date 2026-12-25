@@ -2650,3 +2650,20 @@ Also in this block: `Makefile` gains the `SCHED_SWITCH_DEMO` define and
 `kernel_entry.asm` the matching call; the demo is assembled into every image and harmless
 when its define is absent, but the object must be rebuilt when the define changes, since
 `make` does not track `ASFLAGS` in its dependencies.
+### F-033's disassembly check, made to survive a relink
+
+The full suite run after F-069 came back 599 pass and one failure, `F-033 the destination
+is not read out of cpu_local`. The kernel was right and the test was wrong: it read the first
+displacement of the form `-0x…(%rbx)` in `lapic_send_ipi` and required its low twelve bits to
+equal 52, which only holds while the linker places `g_cpu_locals` at a page boundary.
+`g_cpu_locals` is `aligned(64)`, not page aligned, and the code added since the last full run
+moved it: the same instruction now reads `mov -0x7fec3f8c(%rbx),%edx`, where the printed
+immediate folds the address of the table into a sign extended 32-bit displacement.
+
+The check now resolves `g_cpu_locals` from the symbol table and compares the low 16 bits of
+each displacement against `g_cpu_locals + 52`, which is what the assertion always meant:
+`lapic_id` four bytes past `cpu_index`, reached through a base scaled by 64. It is a check
+about an offset, and it no longer cares where the linker put the table.
+
+Second full run: 600 checks, 0 failures, rc=0, about nine minutes with every variant image
+already built.

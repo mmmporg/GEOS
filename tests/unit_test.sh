@@ -3980,11 +3980,29 @@ unit_f033() {
     fi
 
     # the target is an index into the block table, and the id comes out of it. The
-    # displacement gcc folds the array base into is sign extended above 2^63, so what
-    # carries the meaning is the offset inside the page, not the printed number
-    local disp33
-    disp33=$(printf '%s\n' "$dis" | grep -oE -- '-?0x[0-9a-f]+\(%rbx\)' | head -1 | sed 's/(.*//')
-    if [ -n "$disp33" ] && [ $(( $(printf '%d' "$disp33") & 4095 )) -eq 52 ]; then
+    # displacement gcc prints folds the address of g_cpu_locals into a sign extended
+    # 32-bit immediate, so the number itself means nothing across builds: what carries
+    # the meaning is the low 16 bits, which must land on g_cpu_locals + 52 (lapic_id
+    # sits four bytes past cpu_index). Reading it relative to the symbol keeps the check
+    # about the offset and not about where the linker happened to put the table.
+    local cl16 want
+    cl16=$(readelf -sW "$ELF" | awk '$8 == "g_cpu_locals" { print substr($2, length($2) - 3); exit }')
+    if [ -z "$cl16" ]; then
+        fail "F-033 g_cpu_locals is not in the symbol table"
+        return
+    fi
+    want=$(( (16#$cl16 + 52) % 65536 ))
+
+    local d v hit=0
+    for d in $(printf '%s\n' "$dis" | grep -oE -- '-?0x[0-9a-f]+\(%rbx\)' | sed 's/(.*//'); do
+        case "$d" in
+            -*) v=$(( (65536 - (16#${d#-0x} % 65536)) % 65536 )) ;;
+            *)  v=$(( 16#${d#0x} % 65536 )) ;;
+        esac
+        [ "$v" -eq "$want" ] && hit=1
+    done
+
+    if [ "$hit" -eq 1 ] && printf '%s' "$dis" | grep -qE 'shl +\$0x6,%rbx'; then
         pass "F-033 the APIC id comes from the block, not from the index"
     else
         fail "F-033 the destination is not read out of cpu_local"
