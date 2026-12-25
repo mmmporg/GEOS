@@ -83,6 +83,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-070 | `ring_queue_init` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-070` | green |
 | F-071 | `ring_queue_push` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-071` | green |
 | F-072 | `ring_queue_pop` | `kernel/sched/ring_queue.c` | `tests/unit_test.sh F-072` | green |
+| F-073 | `elf_validate` | `kernel/exec/elf_loader.c` | `tests/unit_test.sh F-073` | green |
+| F-074 | `elf_read_abi_note` | `kernel/exec/elf_loader.c` | `tests/unit_test.sh F-074` | green |
 
 ## Working environment
 
@@ -333,7 +335,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-073 and beyond, nothing written.
+Not yet verified: F-075 and beyond, nothing written.
 
 ## Notes on F-051
 

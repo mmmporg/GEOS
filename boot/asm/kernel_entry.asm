@@ -211,6 +211,9 @@ extern demo_ringq_run
 %ifdef SCHED_SWITCH_DEMO
 extern demo_sched2_run
 %endif
+%ifdef ELF_DEMO
+extern demo_elf_run
+%endif
 
 section .text
 kernel_entry:
@@ -517,6 +520,9 @@ kernel_entry:
 
 %ifdef SCHED_SWITCH_DEMO
     call demo_sched2_run
+%endif
+%ifdef ELF_DEMO
+    call demo_elf_run
 %endif
     mov rdi, rbx
     call kernel_main

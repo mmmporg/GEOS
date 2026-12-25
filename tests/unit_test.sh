@@ -8132,6 +8132,146 @@ unit_f069() {
     fi
 }
 
+# F-073: a buffer becomes a candidate only if it says the right four things -- ELF,
+# 64-bit little-endian, x86_64, fixed-address -- and only if the program header table it
+# announces is inside the buffer the caller actually handed over.
+unit_f073() {
+    require_tools
+
+    local dir=build/elf_demo
+    if ! demo_build "$dir" ELF_DEMO=1; then
+        fail "F-073 the demo image did not build, see $BUILD/elf_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "elf_validate" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-073 elf_validate is not a published function with a body"
+        return
+    fi
+    pass "F-073 elf_validate is published"
+
+    # the size is the first thing compared, before a single header field is read: a
+    # truncated buffer is not a header, and reading it would read past the end
+    local body size_line ident_line
+    body=$(awk '/^geos_status_t elf_validate\(/,/^}/' "$ROOT/kernel/exec/elf_loader.c")
+    size_line=$(printf '%s\n' "$body" | grep -n 'size < ELF_HEADER_SIZE' | cut -d: -f1 | head -1)
+    ident_line=$(printf '%s\n' "$body" | grep -n 'e_ident\[0\]' | cut -d: -f1 | head -1)
+    if [ -n "$size_line" ] && [ -n "$ident_line" ] && [ "$size_line" -lt "$ident_line" ]; then
+        pass "F-073 the length is checked before the first field is read"
+    else
+        fail "F-073 the body reads the header before it checks the size"
+    fi
+
+    local cap="$BUILD/ser_elf.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-073 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f ok)" = "0x0" ]; then
+        pass "F-073 a well formed executable is accepted"
+    else
+        fail "F-073 ok $(f ok), expected 0"
+    fi
+
+    if [ "$(f magic)" = "0xffffffffffffffff" ] && [ "$(f class)" = "0xffffffffffffffff" ]; then
+        pass "F-073 a broken magic and a 32-bit class are both refused"
+    else
+        fail "F-073 magic $(f magic), class $(f class)"
+    fi
+
+    if [ "$(f machine)" = "0xffffffffffffffff" ] && [ "$(f type)" = "0xffffffffffffffff" ]; then
+        pass "F-073 another machine and a relocatable image are both refused"
+    else
+        fail "F-073 machine $(f machine), type $(f type)"
+    fi
+
+    if [ "$(f small)" = "0xffffffffffffffff" ] && [ "$(f phoff)" = "0xffffffffffffffff" ]; then
+        pass "F-073 a buffer shorter than a header and a table off the end are refused"
+    else
+        fail "F-073 small $(f small), phoff $(f phoff)"
+    fi
+
+    if [ "$(f phnum)" = "0xffffffffffffffff" ]; then
+        pass "F-073 a header count that would wrap the buffer is refused"
+    else
+        fail "F-073 phnum $(f phnum), expected -1"
+    fi
+}
+
+# F-074: the .geos.abi note. A file that is a perfect ELF and was built against another
+# ABI is the interesting case: it must be refused with GEO_E_ABI, not run.
+unit_f074() {
+    require_tools
+
+    local dir=build/elf_demo
+    if ! demo_build "$dir" ELF_DEMO=1; then
+        fail "F-074 the demo image did not build, see $BUILD/elf_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "elf_read_abi_note" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-074 elf_read_abi_note is not a published function with a body"
+        return
+    fi
+    pass "F-074 elf_read_abi_note is published"
+
+    # the walk is bounded by the segment that carries the note, and the arithmetic is
+    # subtraction so no intermediate can wrap
+    local body
+    body=$(awk '/^geos_status_t elf_read_abi_note\(/,/^}/' "$ROOT/kernel/exec/elf_loader.c")
+    if printf '%s' "$body" | grep -q 'off + ELF_NOTE_SIZE <= ph->p_filesz' && \
+       printf '%s' "$body" | grep -q 'p_filesz - off'; then
+        pass "F-074 every note is bounded by its own segment"
+    else
+        fail "F-074 the note walk does not bound itself against p_filesz"
+    fi
+
+    local cap="$BUILD/ser_elf.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-074 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$cap.clean"; }
+
+    if [ "$(f abi)" = "0x0" ] && [ "$(f ver)" = "0x1" ]; then
+        pass "F-074 the note is found and its version reported"
+    else
+        fail "F-074 abi $(f abi), ver $(f ver)"
+    fi
+
+    if [ "$(f abimag)" = "0xfffffffffffffffa" ] && \
+       [ "$(f abiver)" = "0xfffffffffffffffa" ] && \
+       [ "$(f abptr)" = "0xfffffffffffffffa" ]; then
+        pass "F-074 a foreign magic, a later ABI and a 32-bit build all fail GEO_E_ABI"
+    else
+        fail "F-074 abimag $(f abimag), abiver $(f abiver), abptr $(f abptr)"
+    fi
+
+    if [ "$(f nonote)" = "0xfffffffffffffffa" ]; then
+        pass "F-074 an executable with no note is not runnable"
+    else
+        fail "F-074 nonote $(f nonote), expected -6"
+    fi
+
+    if [ "$(f nulhdr)" = "0xffffffffffffffff" ] && [ "$(f nulout)" = "0xffffffffffffffff" ]; then
+        pass "F-074 a missing header and a missing out pointer are both refused"
+    else
+        fail "F-074 nulhdr $(f nulhdr), nulout $(f nulout)"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -8349,6 +8489,8 @@ case "${1:-all}" in
     F-063|f063) unit_f063 ;;
     F-064|f064) unit_f064 ;;
     F-065|f065) unit_f065 ;;
+    F-073|f073) unit_f073 ;;
+    F-074|f074) unit_f074 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -8356,7 +8498,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -2667,3 +2667,56 @@ about an offset, and it no longer cares where the linker put the table.
 
 Second full run: 600 checks, 0 failures, rc=0, about nine minutes with every variant image
 already built.
+## F-073 and F-074, the two questions asked before a byte becomes memory
+
+The execution module opens with the cheapest checks and the ones that decide whether the
+expensive ones are safe to make: is this an ELF this kernel can execute, and was it built
+against this ABI.
+
+**F-073 `elf_validate`.** The size is compared before the first field is read: a buffer
+shorter than a header is not a header, and reading its fields would read whatever follows it
+in memory. Then the four bytes of the magic, the class, the data encoding, the version, the
+type, the machine, and finally the program header table, bounded in subtraction form --
+`span > size - e_phoff` after `e_phoff > size` -- so no intermediate can wrap. `e_ehsize` and
+`e_phentsize` are also checked against 64 and 56: a different entry size is not a layout to
+support, it is a file built wrong, and this loader walks with these two numbers. Every
+failure is `GEO_E_INVAL`; naming the field would only tell a producer of malformed files
+which byte to change.
+
+**F-074 `elf_read_abi_note`.** Walks the `PT_NOTE` segments, and inside each one walks the
+notes, every advance bounded by that segment's `p_filesz` and nothing else. The note is
+`namesz=5` -- four letters and the terminating NUL, which is what the ELF note convention
+counts -- padded to eight, and the descriptor is a `geos_abi_note_t`. A foreign magic, a
+pointer size other than eight, or an ABI version other than this kernel's are all
+`GEO_E_ABI`: the file is well formed and must still not run. A binary with no note at all is
+also `GEO_E_ABI`, because the note exists precisely to make "built by something that did not
+know about this ABI" a visible case rather than a crash three frames deep.
+
+**A signature to note for later.** The sheet gives F-074 no `size` parameter, so the only
+thing that bounds the walk is the `p_filesz` of the segment that carries the note, and the
+only thing that bounds *that* is `elf_validate` having been called on the same buffer first.
+It is written into the header as a precondition instead of being papered over with an
+invented parameter, but it is a signature that would be one word safer with a size in it, and
+it is on the list of things to revisit if the sheet is ever revised.
+
+**New files.** `abi/abi_version.h` (magic, version, pointer size, the 16-byte note),
+`kernel/exec/include/elf_loader.h` (the three structures of section 2.3 with their static
+asserts, the ELF constants, the two prototypes), `kernel/exec/elf_loader.c`.
+
+**The demo is in C, not in assembly.** `kernel/exec/elf_demo.c` assembles one hand-built
+ELF in a `.bss` buffer and then breaks one field at a time -- magic, class, machine, type,
+size, phoff, phnum, then the note's magic, its version, its pointer size, and its absence --
+restoring each field before the next case. Thirteen cases, and a real binary would only have
+exercised one of them. It is also the first demo in this project written in C rather than
+assembly: the object has to be built by hand either way, and C builds it without a
+hand-assembled `db` soup.
+
+Seventeen values, all green on the first run:
+
+`ok 0x0  magic -1  class -1  machine -1  type -1  small -1  phoff -1  phnum -1  abi 0x0
+ver 0x1  abimag -6  abiver -6  abptr -6  nonote -6  nulhdr -1  nulout -1  clean 0x1`
+
+**Thirteen checks, seven and six.** Also: `Makefile` gains `ELF_DEMO` for both `CFLAGS` and
+`ASFLAGS` (the assembly side was forgotten on the first attempt and the image booted with the
+demo linked but never called -- the same trap as `SCHED_SWITCH_DEMO`, now twice), and
+`kernel_entry.asm` the matching call.
