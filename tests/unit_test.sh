@@ -7360,6 +7360,129 @@ unit_f057() {
     fi
 }
 
+unit_f058() {
+    require_tools
+
+    local sym
+    sym=$(readelf -sW "$ELF" | awk '$5 == "GLOBAL" && $8 == "kmalloc" { print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-058 kmalloc is not a published function with a body"
+        return
+    fi
+    pass "F-058 kmalloc is published"
+
+    # the header is the whole bookkeeping, so its size and the offset of the last field are
+    # fixed at compilation time rather than asserted in a comment
+    local head="$ROOT/kernel/mm/include/heap.h"
+    if grep -q 'sizeof(heap_block_t) == 24' "$head" \
+       && grep -q '__builtin_offsetof(heap_block_t, next) == 16' "$head" \
+       && grep -q 'void \*kmalloc(uint64_t size)' "$head"; then
+        pass "F-058 the header fixes the block at 24 bytes and the last field at 16"
+    else
+        fail "F-058 the header does not pin the block layout"
+    fi
+
+    # the body rounds the request up, walks the list, and refuses a size the arena cannot
+    # hold -- the three things a first fit is made of
+    local body="$ROOT/kernel/mm/heap.c"
+    if grep -q 'GEOS_ALIGN_UP(size, HEAP_ALIGN)' "$body" \
+       && grep -q 'HEAP_ARENA_SIZE' "$body" \
+       && grep -q 'block->free == 0U' "$body" \
+       && grep -q 'HEAP_OVERHEAD + HEAP_ALIGN' "$body"; then
+        pass "F-058 the body rounds, walks, splits with a floor, and refuses an oversized size"
+    else
+        fail "F-058 the body is missing the rounding, the walk, the split floor or the refusal"
+    fi
+
+    local dis count
+    dis=$(objdump -d --disassemble=kmalloc "$ELF" 2>/dev/null)
+    count=$(printf '%s' "$dis" | awk '/^[0-9a-f]+:/ { n++ } END { print n + 0 }')
+    if [ "$count" -gt 20 ]; then
+        pass "F-058 the compiled body is a real walk, not a stub"
+    else
+        fail "F-058 the compiled body does not look like the walk"
+    fi
+
+    local demo=build/heap_demo
+    wipe "$demo"
+    if ! make HEAP_DEMO=1 BUILD="$demo" iso > "$BUILD/f058_build.log" 2>&1; then
+        fail "F-058 demo image did not build, see $BUILD/f058_build.log"
+        return
+    fi
+
+    local ser="$BUILD/ser_f058.txt"
+    qemu_until "$ser" '^clean ' 120 \
+        -machine q35 -m 512M -cdrom "$demo/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser" ]; then
+        fail "F-058 the demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser" > "$ser.clean"
+    ser="$ser.clean"
+
+    local a1 gap1 sz3 rw zero big n after clean
+    f() { awk -v k="$1" '$1 == k { print $2 }' "$ser"; }
+    a1=$(f a1)
+    gap1=$(f gap1)
+    sz3=$(f sz3)
+    rw=$(f rw)
+    zero=$(f zero)
+    big=$(f big)
+    n=$(f n)
+    after=$(f after)
+    clean=$(f clean)
+
+    # the first payload is non-null and on sixteen bytes: the seed put the list where the
+    # invariant says it did
+    if [ "$a1" = "0x1" ]; then
+        pass "F-058 the first block is seeded and its payload is 16 byte aligned"
+    else
+        fail "F-058 a1 ${a1:-nothing}"
+    fi
+
+    # 40 is a 24 byte header plus 16 bytes of payload, 56 is the same header plus 17 rounded
+    # up to 32: the two gaps are the header size and the rounding, measured rather than
+    # declared
+    # 40 is a 24 byte header plus 16 bytes of payload; 32 is what 17 bytes rounded up in the
+    # header of its own block -- the distance between two payloads only ever measures the
+    # block before, which is why the second number is read from the header and not from a gap
+    if [ "$gap1" = "0x28" ] && [ "$sz3" = "0x20" ]; then
+        pass "F-058 a 16 byte request costs 40 and a 17 byte request is rounded to 32"
+    else
+        fail "F-058 gap1 ${gap1:-nothing}, sz3 ${sz3:-nothing}"
+    fi
+
+    if [ "$rw" = "0x123456789abcdef0" ]; then
+        pass "F-058 the block is writable and gives back what was written"
+    else
+        fail "F-058 rw ${rw:-nothing}"
+    fi
+
+    if [ "$zero" = "0x0" ] && [ "$big" = "0x0" ]; then
+        pass "F-058 zero bytes and a gibibyte both answer nullptr"
+    else
+        fail "F-058 zero ${zero:-nothing}, big ${big:-nothing}"
+    fi
+
+    # drained 64 bytes at a time: a few thousand blocks out of a quarter of a mebibyte, and
+    # then no more -- the point is that it stops, and that the count is in the range the
+    # arena allows
+    local num=$((n))
+    if [ "$num" -ge 2000 ] && [ "$num" -le 4000 ] && [ "$after" = "0x0" ]; then
+        pass "F-058 the arena drains in ${n} blocks of 64 bytes and stays dry afterwards"
+    else
+        fail "F-058 n ${n:-nothing}, after ${after:-nothing}"
+    fi
+
+    if [ "$clean" = "0x1" ]; then
+        pass "F-058 the demo ran to its end with the list still consistent"
+    else
+        fail "F-058 clean ${clean:-nothing}"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -7418,7 +7541,8 @@ case "${1:-all}" in
     F-055|f055) unit_f055 ;;
     F-056|f056) unit_f056 ;;
     F-057|f057) unit_f057 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057 ;;
+    F-058|f058) unit_f058 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -193,6 +193,9 @@ extern demo_inval_run
 %ifdef UACCESS_DEMO
 extern demo_uaccess_run
 %endif
+%ifdef HEAP_DEMO
+extern demo_heap_run
+%endif
 
 section .text
 kernel_entry:
@@ -475,6 +478,10 @@ kernel_entry:
     ; test build only: copy across the user boundary, take a page fault inside the copy
     ; and check that the caller gets a status instead of the machine stopping
     call demo_uaccess_run
+%endif
+%ifdef HEAP_DEMO
+    ; test build only: first fit, the alignment it promises, and the arena running out
+    call demo_heap_run
 %endif
 
     mov rdi, rbx

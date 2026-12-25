@@ -68,6 +68,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-055 | `vmm_invalidate` | `kernel/mm/vmm.c` | `tests/unit_test.sh F-055` | green |
 | F-056 | `uaccess_copy_from` | `kernel/mm/uaccess.c` | `tests/unit_test.sh F-056` | green |
 | F-057 | `uaccess_copy_to` | `kernel/mm/uaccess.c` | `tests/unit_test.sh F-057` | green |
+| F-058 | `kmalloc` | `kernel/mm/heap.c` | `tests/unit_test.sh F-058` | green |
 
 ## Working environment
 
@@ -318,7 +319,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-058 and beyond, nothing written.
+Not yet verified: F-059 and beyond, nothing written.
 
 ## Notes on F-051
 

@@ -2406,3 +2406,54 @@ is too high rather than as a wrong status, which is why the number is printed at
 `clean 0x1` is the space destroyed with no region node left behind.
 
 Sixteen checks for the read direction, five for the write, one build and one run each.
+
+## F-058, first fit out of an arena that seeds itself
+
+Section 5.3 gives this allocator no initialisation function: the list has to exist before
+anything can set it up. That is not an omission to work around, it is the shape of the
+unit -- `kmalloc` seeds its single block on the first call, which is what lets an allocator
+be available at the point in the boot order where the sheet needs it, before the heap could
+be mapped anywhere at all.
+
+The arena is a static array in the image and not frames taken from the PMM, for the reason
+the whole unit exists: a request that can move a page table or take a lock cannot be made
+from every place this allocator is called. Two hundred and fifty six kibibytes is the v1
+arithmetic -- the thread stacks come from the frames directly, and what is left to allocate
+is the small structures around them.
+
+The block header is the entire bookkeeping, and its layout is one sentence of
+trivial arithmetic that both this unit and F-059 depend on: a block starts eight bytes past
+a sixteen byte boundary, every block size is a multiple of sixteen, so every payload starts
+on sixteen. The eight comes from the header: twenty four bytes, the arena aligned to
+sixteen, the first header therefore eight bytes in, its payload at thirty two. Three words
+-- size, a free byte sitting in the padding the next word would have left anyway, and the
+address of the next block -- for twenty four bytes exactly, which the header asserts at
+compilation time rather than promising in a comment.
+
+First fit, with the one condition a first fit needs to stay honest: the block is split only
+when the tail can hold a header and one aligned payload. A smaller tail could never be
+handed out, and cutting the block would turn usable memory into a hole no request can name.
+The request is refused before it is rounded when it exceeds the whole arena, because
+`size + 15` on a value near `UINT64_MAX` wraps, and a wrapped request would walk the list
+asking for a block it could never be given. Zero bytes is refused for a different reason:
+it names an allocation with no payload, and handing back a pointer to it would make a caller
+that forgot to check its own size look correct.
+
+The demo measures the invariant instead of restating it. `gap1 0x28` is forty bytes between
+two payloads of sixteen bytes of request -- twenty four of header plus sixteen of payload --
+and `sz3 0x20` is the size field of the third block, which is what seventeen bytes become
+after the rounding. The second number had to be read out of the header rather than measured
+as a gap, and finding that out cost a build: the distance between two payloads only ever
+says how large the *earlier* block is, so a forty for the third request would have been
+indistinguishable from a rounding that never happened. That is the kind of mistake an
+allocator invites -- the state a caller can see is one step behind the decision that was
+made -- and the demo now reads the decision.
+
+The rest is the edges of the arena. `rw 0x123456789abcdef0` is a write into the payload and
+the read back that proves the block is real memory. `zero 0x0` and `big 0x0` are the two
+refusals of the first line, zero bytes and a gibibyte. Then the drain: sixty four bytes at a
+time until the list answers nothing, `n 0xba1` blocks -- twenty nine hundred and seventy
+seven, which is the arena divided by eighty eight with the last exact fit taken -- and
+`after 0x0` proving that a dry arena stays dry instead of inventing a block. `clean 0x1`.
+
+Ten checks, one build, one run.

@@ -118,6 +118,8 @@ ASFLAGS  += $(if $(INVAL_DEMO),-DINVAL_DEMO)
 # test only switch: copies across the user boundary, refuses what is not a user range,
 # and survives the page fault the copy cannot rule out
 ASFLAGS  += $(if $(UACCESS_DEMO),-DUACCESS_DEMO)
+# test only switch: first fit says what it hands out, then runs the arena dry
+ASFLAGS  += $(if $(HEAP_DEMO),-DHEAP_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
