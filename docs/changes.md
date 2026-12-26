@@ -2783,14 +2783,14 @@ a real context switch can make it appear. The demo runs on the boot stack and sa
 saved context holds the boot stack rather than the one `thread_create` allocated, which costs
 nothing here because no syscall in the demo reads `TSS.rsp0`.
 
-Twenty values, green:
+Twenty-six values, green:
 
 `load 0x0  entry 0x400000  rsp 0x7ffffff00000  code 0x4  data 0x8000000000000006
 copied 0xa0  bss 0x0  guard 0x1  stack 0x7  proc 0x1  ptable 0x1  userrefused 0x1
 threads 0x2  t1 0x1  t2 0x1  first 0x0  second 0x0  dequeue 0x1  before 0x0  woken 0x0
 back 0x1  zombie 0x3  waited 0x0  ptableafter 0x0  spaces 0x1  clean 0x1`
 
-**Thirty-four checks across the seven units.** `Makefile` gains `EXEC_DEMO` in both `CFLAGS`
+**Thirty-seven checks across the seven units** (eight, four, five, six, four, five, five). `Makefile` gains `EXEC_DEMO` in both `CFLAGS`
 and `ASFLAGS`, and `kernel_entry.asm` the call -- the third time this trap has been sprung,
 which is why both lines were written before the first build this time.
 
