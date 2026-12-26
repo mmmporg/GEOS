@@ -9,7 +9,11 @@
 
 #include "elf_loader.h"
 
+#include <stdbool.h>
+
 #include "abi_version.h"
+#include "pmm.h"
+#include "vmm.h"
 
 /* the note fields are padded to four bytes, and so is every offset inside a note */
 static uint64_t elf_align4(uint64_t v)
@@ -133,4 +137,155 @@ geos_status_t elf_read_abi_note(const elf64_header_t *header, uint32_t *out_vers
     /* a binary with no note was built by something that does not know this ABI exists,
      * which is exactly the case the note is there to make visible */
     return GEO_E_ABI;
+}
+
+/* the direct map, which vmm.h says is the kernel's one way to touch a physical frame
+ * without mapping it anywhere: phys_to_virt is private to vmm.c and this is the same
+ * one line */
+static uint8_t *elf_frame_bytes(phys_addr_t frame)
+{
+    return (uint8_t *)(DIRECT_MAP_BASE + frame);
+}
+
+geos_status_t elf_load(address_space_t *space, const elf64_header_t *header, uint64_t size,
+                       uint64_t *entry, uint64_t *user_rsp)
+{
+    if (space == 0 || header == 0 || entry == 0 || user_rsp == 0) {
+        return GEO_E_INVAL;
+    }
+
+    /* the loader does not take the validator's word for it: it is the one that reads
+     * p_offset and p_filesz, so it is the one that has to know the table is inside the
+     * buffer */
+    geos_status_t status = elf_validate(header, size);
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    if (header->e_entry == 0 || header->e_entry > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    const uint8_t *base = (const uint8_t *)header;
+
+    for (uint16_t i = 0; i < header->e_phnum; i++) {
+        const elf64_phdr_t *ph =
+            (const elf64_phdr_t *)(base + header->e_phoff + (uint64_t)i * header->e_phentsize);
+
+        if (ph->p_type != ELF_PT_LOAD) {
+            continue;
+        }
+
+        if (ph->p_memsz == 0U || ph->p_filesz > ph->p_memsz) {
+            return GEO_E_INVAL;
+        }
+
+        /* the file range is checked against the buffer before a byte of it is copied,
+         * in subtraction form like the table itself */
+        if (ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
+            return GEO_E_INVAL;
+        }
+
+        /* one page is the unit this loader maps, so the virtual address has to be one.
+         * p_align could allow a finer one; a segment that needs it is a segment built
+         * for a loader that maps bytes */
+        if ((ph->p_vaddr & (PAGE_SIZE - 1ULL)) != 0ULL) {
+            return GEO_E_INVAL;
+        }
+
+        if (ph->p_vaddr > USER_ADDR_MAX ||
+            ph->p_memsz > USER_ADDR_MAX - ph->p_vaddr + 1ULL) {
+            return GEO_E_INVAL;
+        }
+
+        bool write = (ph->p_flags & ELF_PF_W) != 0U;
+        bool exec = (ph->p_flags & ELF_PF_X) != 0U;
+
+        /* ET-05: a page that is both writable and executable turns a data corruption
+         * into code execution. There is no third policy to pick, so the file is refused. */
+        if (write && exec) {
+            return GEO_E_INVAL;
+        }
+
+        page_flags_t flags = VMM_USER | VMM_READ;
+
+        if (write) {
+            flags |= VMM_WRITE;
+        }
+
+        if (exec) {
+            flags |= VMM_EXEC;
+        }
+
+        uint64_t pages = (ph->p_memsz + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+        uint64_t copied = 0;
+
+        for (uint64_t p = 0; p < pages; p++) {
+            phys_addr_t frame = pmm_alloc_frame();
+
+            if (frame == 0) {
+                return GEO_E_NOMEM;
+            }
+
+            uint8_t *bytes = elf_frame_bytes(frame);
+            uint64_t take = 0;
+
+            if (copied < ph->p_filesz) {
+                take = ph->p_filesz - copied;
+
+                if (take > PAGE_SIZE) {
+                    take = PAGE_SIZE;
+                }
+
+                for (uint64_t b = 0; b < take; b++) {
+                    bytes[b] = base[ph->p_offset + copied + b];
+                }
+            }
+
+            /* the tail of the last file page and every page after it: the zeroing is
+             * what makes a .bss byte a zero rather than a frame's previous life */
+            for (uint64_t b = take; b < PAGE_SIZE; b++) {
+                bytes[b] = 0U;
+            }
+
+            status = vmm_map(space, ph->p_vaddr + p * PAGE_SIZE, frame, flags);
+
+            if (status != GEO_OK) {
+                return status;
+            }
+
+            copied += take;
+        }
+    }
+
+    /* the stack, and the one page below it that is never mapped: a guard that is not
+     * there is worth more than a guard the fault handler has to be told about */
+    uint64_t stack_pages = USER_STACK_SIZE / PAGE_SIZE;
+
+    for (uint64_t p = 0; p < stack_pages; p++) {
+        phys_addr_t frame = pmm_alloc_frame();
+
+        if (frame == 0) {
+            return GEO_E_NOMEM;
+        }
+
+        uint8_t *bytes = elf_frame_bytes(frame);
+
+        for (uint64_t b = 0; b < PAGE_SIZE; b++) {
+            bytes[b] = 0U;
+        }
+
+        status = vmm_map(space, USER_STACK_TOP - USER_STACK_SIZE + p * PAGE_SIZE, frame,
+                         VMM_USER | VMM_READ | VMM_WRITE);
+
+        if (status != GEO_OK) {
+            return status;
+        }
+    }
+
+    *entry = header->e_entry;
+    *user_rsp = USER_STACK_TOP;
+
+    return GEO_OK;
 }

@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "status.h"
+#include "vmm.h"
 
 /* the four bytes every ELF starts with, 0x7F 'E' 'L' 'F' little-endian */
 #define ELF_MAGIC 0x464C457FU
@@ -102,5 +103,44 @@ geos_status_t elf_validate(const elf64_header_t *header, uint64_t size);
  * pointer size other than eight and an ABI version other than this kernel's are all
  * GEO_E_ABI -- the binary is well formed and must not run. */
 geos_status_t elf_read_abi_note(const elf64_header_t *header, uint32_t *out_version);
+
+/* ---- F-075 ---- */
+
+/* the segment rights of the ELF, sheet ET-05: read, write, execute, and the one
+ * combination that is never mapped */
+#define ELF_PF_X 0x1U
+#define ELF_PF_W 0x2U
+#define ELF_PF_R 0x4U
+
+/* the user stack, sheet section 3.8: 256 pages plus one guard. The top is a fixed
+ * address rather than something searched for, because a stack whose address changes
+ * between two runs makes every fault report a different one */
+#define USER_STACK_SIZE 1048576ULL
+#define USER_STACK_TOP 0x00007FFFFFF00000ULL
+
+/* F-075.
+ *
+ * Maps an executable into `space`: every PT_LOAD becomes its own frames, the file bytes
+ * are copied through the direct map, the rest of p_memsz is zeroed, and the page is
+ * mapped with the rights the segment declares -- always readable and user, writable if
+ * PF_W, executable if PF_X, and never both, which is refused rather than arbitrated.
+ * Then the user stack: 256 pages mapped read-write, never executable, with the page
+ * below them deliberately left unmapped as a guard.
+ *
+ * Post: *entry is the ELF entry point and *user_rsp is USER_STACK_TOP, which is 16 byte
+ * aligned by construction. Neither is written unless the whole load succeeded.
+ *
+ * A failure part way leaves the frames and the mappings already installed: the space is
+ * the caller's, and the one answer that is never wrong is to destroy it, which
+ * process_exit and vmm_destroy_space already do. Undoing page by page here would have
+ * to distinguish a frame that is mapped from one that was allocated for a page the
+ * mapping then refused.
+ *
+ * GEO_E_INVAL for a bad argument, a file elf_validate rejects, a segment whose file
+ * range leaves the buffer, an unaligned or non user virtual address, a segment of zero
+ * length, a segment both writable and executable, or an entry point of zero.
+ * GEO_E_NOMEM when the frame or the table allocator runs out. */
+geos_status_t elf_load(address_space_t *space, const elf64_header_t *header, uint64_t size,
+                       uint64_t *entry, uint64_t *user_rsp);
 
 #endif /* GEOS_EXEC_ELF_LOADER_H */

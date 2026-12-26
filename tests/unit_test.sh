@@ -8272,6 +8272,434 @@ print $2, $3, $4; exit }')
     fi
 }
 
+# F-075: an image becomes memory. Two segments with different rights, a .bss tail that
+# has to be zero, and a stack with a hole under it.
+unit_f075() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-075 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "elf_load" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-075 elf_load is not a published function with a body"
+        return
+    fi
+    pass "F-075 elf_load is published"
+
+    # ET-05: writable and executable at once is refused, never arbitrated
+    local body
+    body=$(awk '/^geos_status_t elf_load\(/,/^}/' "$ROOT/kernel/exec/elf_loader.c")
+    if printf '%s' "$body" | grep -q 'if (write && exec)' && \
+       printf '%s' "$body" | grep -q 'return GEO_E_INVAL;'; then
+        pass "F-075 a segment both writable and executable is refused"
+    else
+        fail "F-075 the loader does not refuse W|X"
+    fi
+
+    # the guard page is the page below the stack, and the loader never maps it
+    if printf '%s' "$body" | grep -q 'USER_STACK_TOP - USER_STACK_SIZE' && \
+       ! printf '%s' "$body" | grep -q 'USER_STACK_TOP - USER_STACK_SIZE - PAGE_SIZE'; then
+        pass "F-075 the guard page below the stack is left unmapped"
+    else
+        fail "F-075 the stack mapping reaches into the guard page"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-075 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f load)" = "0x0" ] && [ "$(f entry)" = "0x400000" ]; then
+        pass "F-075 a well formed image is loaded at its entry point"
+    else
+        fail "F-075 load $(f load), entry $(f entry)"
+    fi
+
+    if [ "$(f rsp)" = "0x7ffffff00000" ]; then
+        pass "F-075 the user stack top is the sheet's fixed address"
+    else
+        fail "F-075 rsp $(f rsp)"
+    fi
+
+    # USER without RW and without NX on the code page, USER with both on the data page
+    if [ "$(f code)" = "0x4" ] && [ "$(f data)" = "0x8000000000000006" ]; then
+        pass "F-075 the code page is user read-execute, the data page user read-write"
+    else
+        fail "F-075 code $(f code), data $(f data)"
+    fi
+
+    if [ "$(f copied)" = "0xa0" ] && [ "$(f bss)" = "0x0" ]; then
+        pass "F-075 file bytes are copied and the tail of the segment is zeroed"
+    else
+        fail "F-075 copied $(f copied), bss $(f bss)"
+    fi
+
+    if [ "$(f guard)" = "0x1" ] && [ "$(f stack)" = "0x7" ]; then
+        pass "F-075 the stack is present, writable and guarded below"
+    else
+        fail "F-075 guard $(f guard), stack $(f stack)"
+    fi
+}
+
+# F-076: the process. An identity, a state, a space of its own, and a registry that can
+# find it again, which is the whole difference between a process and a malloc.
+unit_f076() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-076 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "process_create" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-076 process_create is not a published function with a body"
+        return
+    fi
+    pass "F-076 process_create is published"
+
+    # the size the sheet fixes, held by an assertion rather than by a comment
+    if grep -q 'sizeof(process_t) == 64' "$ROOT/kernel/exec/include/process.h"; then
+        pass "F-076 process_t is 64 bytes by static assertion"
+    else
+        fail "F-076 process_t has no size assertion"
+    fi
+
+    # every failure path gives back what it took: the space and the descriptor
+    local body count
+    body=$(awk '/^process_t \*process_create\(/,/^}/' "$ROOT/kernel/exec/process.c")
+    count=$(printf '%s' "$body" | grep -c 'vmm_destroy_space(space);')
+    if printf '%s' "$body" | grep -q 'kfree(process);' && [ "$count" -ge 2 ]; then
+        pass "F-076 a failed creation releases the space and the descriptor"
+    else
+        fail "F-076 process_create leaks on a failure path ($count releases)"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-076 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f proc)" = "0x1" ] && [ "$(f ptable)" = "0x1" ]; then
+        pass "F-076 a process is created, numbered and registered"
+    else
+        fail "F-076 proc $(f proc), ptable $(f ptable)"
+    fi
+}
+
+# F-077: process_exit. The registry empties, the space goes with it, and the threads
+# that were waiting on the process are woken before it disappears.
+unit_f077() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-077 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "process_exit" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-077 process_exit is not a published function with a body"
+        return
+    fi
+    pass "F-077 process_exit is published"
+
+    # the waiters are woken before the space is released, or they wait for a process
+    # that no longer exists
+    local body wake_line space_line
+    body=$(awk '/^void process_exit\(/,/^}/' "$ROOT/kernel/exec/process.c")
+    wake_line=$(printf '%s\n' "$body" | grep -n 'thread_wake(blocked);' | cut -d: -f1 | head -1)
+    space_line=$(printf '%s\n' "$body" | grep -n 'vmm_destroy_space(space);' | cut -d: -f1 | head -1)
+    if [ -n "$wake_line" ] && [ -n "$space_line" ] && [ "$wake_line" -lt "$space_line" ]; then
+        pass "F-077 the blocked threads are woken before the space is released"
+    else
+        fail "F-077 process_exit releases the space before waking its waiters"
+    fi
+
+    # ending a thread that has no process is not an error: every exit path may call it
+    if printf '%s' "$body" | grep -q 'if (process == 0) {'; then
+        pass "F-077 a thread with no process exits without an error"
+    else
+        fail "F-077 process_exit does not tolerate a thread with no process"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-077 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f ptableafter)" = "0x0" ]; then
+        pass "F-077 the registry is empty after the process exits"
+    else
+        fail "F-077 ptableafter $(f ptableafter), expected 0"
+    fi
+
+    if [ "$(f spaces)" = "0x1" ]; then
+        pass "F-077 the space of the process is released with it"
+    else
+        fail "F-077 the ASID of the dead process is still live"
+    fi
+}
+
+# F-078: thread_create. A thread with its own stack, its own FPU area and a context that
+# starts where switch_to will read it. The user entry point is refused in v1, on purpose.
+unit_f078() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-078 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "thread_create" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-078 thread_create is not a published function with a body"
+        return
+    fi
+    pass "F-078 thread_create is published"
+
+    # the initial RSP, and the reason it is not the top: switch_to pops what it wrote,
+    # so a C entry point needs the top minus sixteen, not minus eight
+    local body
+    body=$(awk '/^thread_t \*thread_create\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+    if printf '%s' "$body" | grep -q 'context.rsp = top - 16U;'; then
+        pass "F-078 the initial context starts at the top minus sixteen"
+    else
+        fail "F-078 the initial RSP is not top - 16"
+    fi
+
+    # the descriptor is aligned by hand: kmalloc cannot promise 64, and the type says 64
+    if printf '%s' "$body" | grep -q 'GEOS_ALIGN_UP((uint64_t)(uintptr_t)thread_raw, 64U)'; then
+        pass "F-078 the descriptor is 64 byte aligned whatever the heap returns"
+    else
+        fail "F-078 thread_create trusts kmalloc for a 64 byte alignment"
+    fi
+
+    if printf '%s' "$body" | grep -q 'if (entry < KERNEL_BASE) {'; then
+        pass "F-078 a user entry point is refused until F-082 exists"
+    else
+        fail "F-078 thread_create does not bound its entry point to the kernel half"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-078 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f threads)" = "0x2" ] && [ "$(f t1)" = "0x1" ] && [ "$(f t2)" = "0x1" ]; then
+        pass "F-078 two threads are created and both are on the process list"
+    else
+        fail "F-078 threads $(f threads), t1 $(f t1), t2 $(f t2)"
+    fi
+
+    if [ "$(f userrefused)" = "0x1" ]; then
+        pass "F-078 the image's own entry point is refused as a thread entry"
+    else
+        fail "F-078 a user entry point was accepted as a thread entry"
+    fi
+}
+
+# F-079: thread_exit. ZOMBIE, then straight to the switch -- never through a yield,
+# which would put the caller back on the queue it is trying to leave.
+unit_f079() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-079 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "thread_exit" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-079 thread_exit is not a published function with a body"
+        return
+    fi
+    pass "F-079 thread_exit is published"
+
+    local body
+    body=$(awk '/^void thread_exit\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+    if printf '%s' "$body" | grep -q 'THREAD_ZOMBIE' && \
+       printf '%s' "$body" | grep -q 'scheduler_switch(scheduler_pick_next());' && \
+       ! printf '%s' "$body" | grep -q 'scheduler_yield();'; then
+        pass "F-079 the exiting thread becomes a zombie and switches without a yield"
+    else
+        fail "F-079 thread_exit either yields or does not leave the running state"
+    fi
+
+    if printf '%s' "$body" | grep -q 'me->idle_thread'; then
+        pass "F-079 the idle thread cannot exit"
+    else
+        fail "F-079 thread_exit would let the idle thread end itself"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-079 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f zombie)" = "0x3" ]; then
+        pass "F-079 the thread that exited is a zombie"
+    else
+        fail "F-079 zombie $(f zombie), expected 3"
+    fi
+}
+
+# F-080: thread_block. Preemption off, state and queue changed together, then away --
+# and back only because something woke it.
+unit_f080() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-080 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "thread_block" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-080 thread_block is not a published function with a body"
+        return
+    fi
+    pass "F-080 thread_block is published"
+
+    # the precondition of the sheet is asserted, not assumed: the state and the queue
+    # have to agree before another CPU may look at either
+    local body
+    body=$(awk '/^void thread_block\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+    if printf '%s' "$body" | grep -q 'GEOS_ASSERT(me->preempt_count > 0U);'; then
+        pass "F-080 blocking requires preemption to be off"
+    else
+        fail "F-080 thread_block does not assert its precondition"
+    fi
+
+    if printf '%s' "$body" | grep -q 'THREAD_BLOCKED' && \
+       printf '%s' "$body" | grep -q 'wait_queue_push'; then
+        pass "F-080 the thread is marked blocked and queued before the switch"
+    else
+        fail "F-080 thread_block does not do both writes before switching"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-080 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    # `back` is printed after thread_block returns, and nothing but a real wake, pick and
+    # switch back can make that happen
+    if [ "$(f before)" = "0x0" ] && [ "$(f back)" = "0x1" ]; then
+        pass "F-080 the thread blocks and is resumed through a real switch"
+    else
+        fail "F-080 before $(f before), back $(f back)"
+    fi
+
+    if [ "$(f waited)" = "0x0" ]; then
+        pass "F-080 the wait queue is empty again once the thread has been woken"
+    else
+        fail "F-080 waited $(f waited), the queue still holds the thread"
+    fi
+}
+
+# F-081: thread_wake. Out of the queue, back to READY, into a runqueue -- and never on a
+# thread that was not blocked.
+unit_f081() {
+    require_tools
+
+    local dir=build/exec_demo
+    if ! demo_build "$dir" EXEC_DEMO=1; then
+        fail "F-081 the demo image did not build, see $BUILD/exec_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "thread_wake" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-081 thread_wake is not a published function with a body"
+        return
+    fi
+    pass "F-081 thread_wake is published"
+
+    local body
+    body=$(awk '/^void thread_wake\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+    if printf '%s' "$body" | grep -q 'GEOS_ASSERT(thread->state == THREAD_BLOCKED);'; then
+        pass "F-081 only a blocked thread may be woken"
+    else
+        fail "F-081 thread_wake does not assert that its argument is blocked"
+    fi
+
+    if printf '%s' "$body" | grep -q 'wait_queue_remove' && \
+       printf '%s' "$body" | grep -q 'scheduler_enqueue(thread);'; then
+        pass "F-081 the woken thread leaves its queue and is enqueued to run"
+    else
+        fail "F-081 thread_wake does not move the thread back to a runqueue"
+    fi
+
+    local cap="$BUILD/ser_exec.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-081 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f woken)" = "0x0" ]; then
+        pass "F-081 the woken thread is READY again"
+    else
+        fail "F-081 woken $(f woken), expected 0 (READY)"
+    fi
+
+    if [ "$(f dequeue)" = "0x1" ]; then
+        pass "F-081 the blocked thread had been taken off the runqueue first"
+    else
+        fail "F-081 the thread that blocked was still on a runqueue"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -8491,6 +8919,13 @@ case "${1:-all}" in
     F-065|f065) unit_f065 ;;
     F-073|f073) unit_f073 ;;
     F-074|f074) unit_f074 ;;
+    F-075|f075) unit_f075 ;;
+    F-076|f076) unit_f076 ;;
+    F-077|f077) unit_f077 ;;
+    F-078|f078) unit_f078 ;;
+    F-079|f079) unit_f079 ;;
+    F-080|f080) unit_f080 ;;
+    F-081|f081) unit_f081 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -8498,7 +8933,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

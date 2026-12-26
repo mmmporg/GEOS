@@ -2720,3 +2720,80 @@ ver 0x1  abimag -6  abiver -6  abptr -6  nonote -6  nulhdr -1  nulout -1  clean 
 `ASFLAGS` (the assembly side was forgotten on the first attempt and the image booted with the
 demo linked but never called -- the same trap as `SCHED_SWITCH_DEMO`, now twice), and
 `kernel_entry.asm` the matching call.
+
+## F-075 to F-081: a process, two threads, and one round trip
+
+Seven units in one pass, because they could not be separated: a loader with nothing to load
+into, a process with no threads, and four thread operations that are only meaningful together.
+The order deviates from section 8 in exactly one place, deliberately and for a stated reason.
+
+**`elf_load` (F-075).** Every `PT_LOAD` gets its own frames, file bytes are copied through
+the direct map, `p_memsz` past `p_filesz` is zeroed, and the page carries `VMM_USER |
+VMM_READ` plus `WRITE` or `EXEC` as the segment asks. A segment both writable and executable
+is `GEO_E_INVAL` (ET-05): there is no third policy to pick, so the file is refused instead of
+arbitrated. Then the user stack: 256 pages at `USER_STACK_TOP = 0x00007FFFFFF00000`, mapped
+read-write and never executable, with the page below them left unmapped as a guard that costs
+nothing and cannot be forgotten. A failure part way leaves its frames installed; the caller
+destroys the space, which is the one answer that is never wrong, and doing better would have
+meant distinguishing a frame that is mapped from one allocated for a page whose mapping then
+failed.
+
+**`process_create` / `process_exit` (F-076, F-077).** `process_t` is the sheet's 64 bytes,
+with `entry` and `reserved[2]` declared so the count adds up. `create` registers the process
+and takes one reference on its space; `exit` marks the state, wakes every blocked thread of
+the process, clears the registry and releases the space. Waking the waiters before the space
+goes is the whole point: a thread blocked on a process that no longer exists occupies a slot
+of the runqueue nobody will reclaim. A thread with no process is not an error to end, so
+every exit path can call it without asking who it is.
+
+**`thread_create` (F-078).** A 16 KiB stack, a 512 byte FPU area aligned 64, and a context
+with two words written. The initial RSP is `top - 16`, not the `top - 8` of F-068's note:
+`switch_to` writes at `[rsp]` and then pops, so a C entry point -- entered as if through a
+call -- needs RSP to land at `top - 8`, which is what a body expects. `-8` only works for a
+hand written trampoline that never touches the stack. A user entry point is refused in v1:
+the `iretq` trampoline that makes one arrives with F-082, and a user entry started before it
+would fault on its first instruction. `stack_top` is kept in the signature and refused when
+non-zero, because the stack belongs to the thread, and a block freed later must provably be
+the block the thread ran on.
+
+**`thread_exit` / `thread_block` / `thread_wake` (F-079 to F-081).** `exit` sets ZOMBIE and
+calls `scheduler_switch(scheduler_pick_next())` -- never a yield, which would put the caller
+back on the queue it is leaving -- then stops in a `cli; hlt` loop rather than returning into
+a stack about to be reused. `block` asserts preemption is off, does its two writes (state,
+queue) before switching, and returns only when something has woken it, which is what makes it
+usable as a plain wait. `wake` asserts the thread is BLOCKED: waking a runnable thread
+double-runs it and waking a zombie resurrects it.
+
+**Two layout facts worth writing down.** A thread is on two lists at once -- its runqueue
+through `next`, its process through a new `process_next` at offset 144 -- so `thread_t` gains
+a sixteenth field: 152 bytes of fields, still 192 after the 64 byte rounding, and nothing
+else moves. And `kmalloc` returns blocks eight bytes past a sixteen byte boundary, so a
+`thread_t` is not 64 byte aligned whatever its type says; with the type claiming otherwise,
+gcc merged two adjacent zero stores into a `movaps` on an address that is not aligned, and the
+demo took a `#GP` inside `thread_create` before a first thread existed. The descriptor is now
+allocated with slack and aligned by hand, with the raw block stored in the eight bytes just
+below it, where a future reaper finds what to give back.
+
+**The demo (`kernel/exec/exec_demo.c`, C, `EXEC_DEMO`).** It builds a three header image, loads
+it, creates a process, then creates two threads and performs the round trip: the demo's own
+execution is pointed at the first thread's descriptor, blocks on a wait queue, and switches to
+the second; the second wakes the first and exits; the pick lands on the first, and the demo
+continues *inside* `thread_block`. One key, `back`, is printed after that call and nothing but
+a real context switch can make it appear. The demo runs on the boot stack and says so: the
+saved context holds the boot stack rather than the one `thread_create` allocated, which costs
+nothing here because no syscall in the demo reads `TSS.rsp0`.
+
+Twenty values, green:
+
+`load 0x0  entry 0x400000  rsp 0x7ffffff00000  code 0x4  data 0x8000000000000006
+copied 0xa0  bss 0x0  guard 0x1  stack 0x7  proc 0x1  ptable 0x1  userrefused 0x1
+threads 0x2  t1 0x1  t2 0x1  first 0x0  second 0x0  dequeue 0x1  before 0x0  woken 0x0
+back 0x1  zombie 0x3  waited 0x0  ptableafter 0x0  spaces 0x1  clean 0x1`
+
+**Thirty-four checks across the seven units.** `Makefile` gains `EXEC_DEMO` in both `CFLAGS`
+and `ASFLAGS`, and `kernel_entry.asm` the call -- the third time this trap has been sprung,
+which is why both lines were written before the first build this time.
+
+**The deviation from the sheet's numbering:** F-077 (`process_exit`) runs after F-081, because
+it wakes its blocked threads and therefore needs `thread_wake`. That is a dependency, not a
+preference, and it is the only place where the implementation order and section 8 disagree.

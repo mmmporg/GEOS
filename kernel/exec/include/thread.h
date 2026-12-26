@@ -61,6 +61,7 @@ typedef struct __attribute__((aligned(64))) thread {
     wait_queue_t *wait_queue;   /* 120 the queue this thread blocks on, if any */
     uint64_t user_rsp;          /* 128 Ring 3 stack pointer, 0 for a kernel thread */
     uint64_t fpu_area;          /* 136 512 byte area, 64 byte aligned */
+    struct thread *process_next; /* 144 the link inside its process, owned by F-076 */
 } thread_t;
 
 /* every offset above, so that no field can move without this file failing to
@@ -78,7 +79,69 @@ _Static_assert(offsetof(thread_t, next) == 112, "thread next");
 _Static_assert(offsetof(thread_t, wait_queue) == 120, "thread wait_queue");
 _Static_assert(offsetof(thread_t, user_rsp) == 128, "thread user_rsp");
 _Static_assert(offsetof(thread_t, fpu_area) == 136, "thread fpu_area");
-_Static_assert(sizeof(thread_t) == 192, "thread_t is 144 bytes of fields, 64 byte aligned");
+/* the sixteenth field, and the reason the sheet's 144 becomes 152: a thread is on two
+ * lists at once -- its runqueue, through `next`, owned by F-061, and its process,
+ * through this one, owned by F-076. Sharing one link is what would break the moment a
+ * blocked thread is also a member of a process, which is the normal case. The 64 byte
+ * alignment still rounds the object to 192, so nothing else in the layout moves. */
+_Static_assert(offsetof(thread_t, process_next) == 144, "thread process_next");
+_Static_assert(sizeof(thread_t) == 192, "thread_t is 152 bytes of fields, 64 byte aligned");
 _Static_assert(sizeof(context_t) % 16 == 0, "switch_to needs a 16 byte context");
+
+/* F-078.
+ *
+ * A thread with a 16 KiB kernel stack, a 512 byte FPU area aligned 64, and a context
+ * that has never been switched out of: only two of its eight words are written, which
+ * is all switch_to needs to start one.
+ *
+ * Born READY and therefore queued at once -- a READY thread that is on no runqueue is
+ * a thread nothing will ever pick. The caller does not have to enqueue it.
+ *
+ * Refused with null, without leaking: no process or a zero entry, a priority the
+ * bitmap cannot hold, a non-zero stack_top (the stack is allocated by this function so
+ * that the block freed later is provably the one the thread ran on -- the sheet's
+ * parameter is kept and answered rather than ignored), and an entry point in the user half. That last one is a v1 limit rather than a design: a Ring 3 thread
+ * needs the iretq trampoline of F-082 to become one, and until that block exists a
+ * user entry would simply fault on its first instruction. user_rsp is stored anyway,
+ * so the trampoline has nothing to recompute.
+ *
+ * Returns null when the descriptor, the stack or the FPU area cannot be allocated,
+ * with everything already taken given back. */
+thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_top, uint8_t priority);
+
+/* F-079.
+ *
+ * Ends the running thread: ZOMBIE, then straight to the switch, never through
+ * scheduler_yield -- a yield puts the caller back on its queue and that is exactly
+ * what exiting must not do. Never returns: a ZOMBIE thread is never picked again, so
+ * anything that resumed it would be a scheduler bug, and the loop at the end exists to
+ * make that a stop rather than a jump into a reused stack.
+ *
+ * The kernel stack and the FPU area are not given back here: they belong to the thread
+ * that is still using them while it runs this function. Reclaiming them is the job of
+ * whatever reaps the ZOMBIE, which v1 does not have. */
+void thread_exit(void);
+
+/* F-080.
+ *
+ * Blocks the running thread on `queue` and switches away. Pre: preemption is off (the
+ * sheet's precondition, asserted): the thread's state, the queue's head and the
+ * queue's count have to agree before another CPU may look at any of them.
+ *
+ * Returns when something has woken this thread and the scheduler has chosen it again,
+ * which is why it can be used as a plain "wait here". */
+void thread_block(wait_queue_t *queue);
+
+/* F-081.
+ *
+ * Wakes a blocked thread: out of its queue, READY, and enqueued. Only a BLOCKED thread
+ * may be woken; anything else is a GEOS_ASSERT, because waking a runnable thread
+ * double-runs it and waking a ZOMBIE resurrects it. */
+void thread_wake(thread_t *thread);
+
+/* the registry, published for F-076's iteration and for the demo. Written only here. */
+extern thread_t *g_threads[MAX_THREADS];
+extern uint32_t g_thread_count;
+extern uint32_t g_next_tid;
 
 #endif /* GEOS_EXEC_THREAD_H */

@@ -32,6 +32,7 @@ CFLAGS   := -O2 -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
             -Wall -Wextra -Werror $(DEPFLAGS) $(INCLUDES)
 CFLAGS   += $(if $(ELF_DEMO),-DELF_DEMO)
+CFLAGS   += $(if $(EXEC_DEMO),-DEXEC_DEMO)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
@@ -130,6 +131,7 @@ ASFLAGS  += $(if $(SCHED_DEMO),-DSCHED_DEMO)
 ASFLAGS  += $(if $(RINGQ_DEMO),-DRINGQ_DEMO)
 ASFLAGS  += $(if $(SCHED_SWITCH_DEMO),-DSCHED_SWITCH_DEMO)
 ASFLAGS  += $(if $(ELF_DEMO),-DELF_DEMO)
+ASFLAGS  += $(if $(EXEC_DEMO),-DEXEC_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
