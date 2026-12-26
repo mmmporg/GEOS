@@ -20,6 +20,7 @@
 #include "cpu_local.h"
 #include "kernel/log.h"
 #include "serial.h"
+#include "syscall_gateway.h"
 
 /* physical address handed over by GRUB, still reachable through the identity
  * map, read by the stages that follow the handover */
@@ -42,6 +43,16 @@ typedef struct {
     boot_step_fn_t fn;
 } boot_step_t;
 
+/* F-082 arms the gate and cannot fail: an MSR write is not something a kernel can
+ * recover from having got wrong, only something it can have got wrong. The step contract
+ * is a status, so the slot goes through this adapter instead of widening the table type
+ * to void -- a step that cannot report a failure is a step whose failure nobody sees. */
+static geos_status_t boot_syscall_init(void)
+{
+    syscall_init();
+    return GEO_OK;
+}
+
 /* The eight steps, in the order of the boot sequence. The comment on each line
  * is the unit that will fill the slot; the pointer stays null until that unit
  * exists, and the sequence stops on it, which is the honest state of the tree.
@@ -60,7 +71,7 @@ static const boot_step_t boot_steps[KERNEL_BOOT_STEP_COUNT]
     { "vmm_init",      0 },  /* F-045: huge pages, direct map, UC window, WP */
     { "acpi_init",     0 },  /* F-036: RSDP then MADT, lapic base and IOAPICs */
     { "lapic_init",    0 },  /* LAPIC: SVR armed, TSC calibrated against the PIT */
-    { "syscall_init",  0 },  /* F-082: STAR, LSTAR, FMASK, KERNEL_GS_BASE */
+    { "syscall_init",  boot_syscall_init },  /* F-082: STAR, LSTAR, FMASK, KERNEL_GS_BASE */
 };
 
 /* Park the CPU for good and publish why. F-038 turns this into the real panic,

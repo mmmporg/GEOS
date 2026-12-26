@@ -2797,3 +2797,86 @@ which is why both lines were written before the first build this time.
 **The deviation from the sheet's numbering:** F-077 (`process_exit`) runs after F-081, because
 it wakes its blocked threads and therefore needs `thread_wake`. That is a dependency, not a
 preference, and it is the only place where the implementation order and section 8 disagree.
+
+## F-082 to F-087: the gate armed, filled, and crossed
+
+Six functions, one subject: the path a Ring 3 call takes into the kernel and back. F-082 arms
+it, F-083 gives it a table, F-084 is the dispatcher, and F-085 to F-087 are the three handlers
+that need no device -- the reference call, the yield, and the exit.
+
+**`abi/syscall_numbers.h`.** Twelve names: the ten calls of section 3.6 and `MAX_SYSCALL` at
+sixteen. The four spare slots are deliberate -- adding a call becomes a row, not a resize --
+and an unclaimed slot answers `GEO_E_NOSYS` rather than being invented. The numbers are ABI:
+renumbering one is a change of `GEOS_ABI_VERSION`, which is what the loader refuses.
+
+**F-082, `syscall_init`.** Five writes, each with its own failure mode if missing: STAR sends
+SYSCALL into a code segment and SYSRET back to a Ring 3 one, LSTAR is where SYSCALL jumps,
+FMASK keeps IF and DF from surviving the transition, EFER.SCE is what makes the instruction
+exist at all, and KERNEL_GS_BASE is where the first `swapgs` lands. EFER is read and written
+back rather than written whole, because a plain write clears LME and LMA and faults the next
+instruction for a reason with no visible link to this line. The entry point is F-010's
+`syscall_entry_asm`, declared `extern` here and nowhere else.
+
+`syscall_init` registers no handler. That is the unit boundary: F-082 arms the gate, F-083
+fills it, and the demo is what does the filling. A test asserts the absence.
+
+STAR needs two selectors as a bitfield, in C. AR-07 keeps selector numbers in
+`gdt_selectors.inc`, which no C file can include, so `gdt_tss.h` now carries
+`GDT_SEL_KERNEL_CS` and `GDT_SEL_KERNEL_DS` with two static asserts tying them to the layout
+the header already documents. It is a mirror, not a second source: the asserts make a
+disagreement a build failure instead of a triple fault.
+
+**F-083, `syscall_register`.** One new translation unit, `syscall_table.c`, holding
+`g_syscall_table[MAX_SYSCALL]` and the writer. A number past the table is a `GEOS_ASSERT` and
+then, for a build with assertions compiled out, an explicit refusal -- the guard exists so
+that the failure mode is `GEO_E_BUSY` rather than a write past the array. A slot already taken
+is `GEO_E_BUSY` and is the only refusal a caller sees, because two units claiming one number is
+a link error that happens at boot. Boot context only, like the table itself: the gate reads it
+without a lock on the strength of nothing writing it once the system is up.
+
+**F-084, `syscall_dispatch`.** `*out` is zeroed first and unconditionally, because the assembly
+loads RAX from that slot whatever the status is and a refused call must still leave a defined
+word. Then a null frame or a null out is `GEO_E_FAULT`, a number past the table is
+`GEO_E_NOSYS`, a null slot is `GEO_E_NOSYS`, and only then is the handler called. One load
+into a local, so the value checked for null is the value called. No allocation, no lock: a gate
+that could sleep would be a gate whose cost depends on its caller.
+
+**F-085 to F-087.** `sys_null` returns `read_tsc()` and nothing else -- EP-02 measures the cost
+of crossing, so the reference call measures the crossing. `sys_yield` calls `scheduler_yield`,
+the same path a tick or a thread uses, and answers `GEO_OK` when there is nothing to give up.
+`sys_exit` calls `thread_exit` and has no return statement at all: the frame belongs to a
+thread that is stopping, so the kernel stack, the saved user RIP and the out slot are abandoned
+where they are, and the trailing `cli; hlt` loop is what happens if `thread_exit` ever takes
+one of its two refusals (no current thread, the idle thread) instead of switching.
+
+`thread_exit` itself could not be marked `noreturn` for this: it has two legitimate `return`s,
+which the compiler rejected the moment the attribute was added. The attribute stays on
+`sys_exit` alone, where the contract does hold.
+
+**The boot slot.** The eighth step of `kernel_main`'s table was a null waiting for this unit and
+now holds it, through a small adapter: `syscall_init` returns `void` and the step contract is a
+`geos_status_t`, and widening the table type to `void` would let any later step lose the
+ability to report a failure. The name string is untouched, so EF-01's order still holds, and
+F-014 and F-019 were rerun to say so.
+
+**The demo (`kernel/arch/x86_64/syscall/syscall_demo.c`, C, `SYSCALL_UNIT_DEMO`).** Five MSRs
+read back from the running machine, three numbers claimed and a fourth refused, a call
+dispatched through the table, the four refusals, and then the round trip: the demo's own
+execution is pointed at a thread descriptor, blocks on a wait queue, and switches to a thrower
+that wakes it and leaves through `SYS_EXIT`. `back` is printed after `thread_block` returns,
+and nothing but a real wake-and-switch can make it appear; `zombie 0x3` says the thread that
+called the gate never came back.
+
+Twenty-seven values, green:
+
+`star 0x10000800000000  lstar 0x1  fmask 0x600  efer 0x1  kgs 0x1  regnull 0x0
+regyield 0x0  regexit 0x0  regdup 0xfffffffffffffff9  table 0x1  call 0x0  value 0x1
+nosys 0xfffffffffffffff6  zeroed 0x1  range 0xfffffffffffffff6  nframe 0xfffffffffffffffd
+nout 0xfffffffffffffffd  yield 0x0  dequeue 0x1  before 0x0  woken 0x0  back 0x1
+zombie 0x3  waited 0x0  ptable 0x0  clean 0x1`
+
+**Forty-two checks across the six units** (ten, nine, ten, four, three, six). `Makefile` gains
+`SYSCALL_UNIT_DEMO` in both `CFLAGS` and `ASFLAGS`, and `kernel_entry.asm` the call -- both
+lines written before the first build, which is why this variant cost no build round trip. The
+one correction the demo needed was `process_create(0)`: the registry refuses a null entry, so
+the demo passes a real Ring 3 address it never uses.

@@ -31,6 +31,16 @@ _Static_assert(sizeof(gdtr_t) == 10, "gdtr_t is the ten bytes lgdt reads");
 #define GDT_TSS_OFFSET   0x28
 #define GDT_TSS_OFFSET_HI 0x30
 
+/* F-082 needs two selector numbers in C, because STAR carries them as a bitfield and
+ * MSR_STAR is written from C. AR-07 keeps the numbers in gdt_selectors.inc; these two
+ * are the same values expressed as RPL 0 indexes into the layout above, and the static
+ * asserts below make a disagreement a build failure rather than a triple fault. */
+#define GDT_SEL_KERNEL_CS 0x08U
+#define GDT_SEL_KERNEL_DS 0x10U
+
+_Static_assert(GDT_SEL_KERNEL_CS == 8, "KERNEL_CS is descriptor 1");
+_Static_assert(GDT_SEL_KERNEL_DS == 16, "KERNEL_DS is descriptor 2");
+
 extern uint64_t gdt64[GDT_ENTRY_COUNT];
 
 /* One descriptor of eight bytes, as section 2.1 lays it out. Only ever written

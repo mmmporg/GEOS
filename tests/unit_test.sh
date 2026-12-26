@@ -8700,6 +8700,457 @@ print $2, $3, $4; exit }')
     fi
 }
 
+# F-082 to F-087 share one variant and one image: the six units read different keys of
+# the same demo, so the build is incremental after the first, and a unit that finds the
+# image stale is looking at the same dump the other five look at.
+unit_f082() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-082 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "syscall_init" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-082 syscall_init is not a published function with a body"
+        return
+    fi
+    pass "F-082 syscall_init is published"
+
+    # the four registers and the enable bit, named where every model specific register is
+    # named, and read back from the running machine further down
+    local hdr="$ROOT/kernel/arch/x86_64/include/cpu.h"
+    local missing=""
+    for name in MSR_EFER MSR_STAR MSR_LSTAR MSR_FMASK EFER_SCE; do
+        grep -q "define $name" "$hdr" || missing="$missing $name"
+    done
+    if [ -z "$missing" ]; then
+        pass "F-082 cpu.h names the four MSRs and EFER.SCE"
+    else
+        fail "F-082 cpu.h is missing:$missing"
+    fi
+
+    local body
+    body=$(awk '/^void syscall_init\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    if printf '%s' "$body" | grep -q 'msr_write(MSR_STAR' \
+       && printf '%s' "$body" | grep -q 'msr_write(MSR_LSTAR' \
+       && printf '%s' "$body" | grep -q 'msr_write(MSR_FMASK' \
+       && printf '%s' "$body" | grep -q 'msr_write(MSR_KERNEL_GS_BASE'; then
+        pass "F-082 the body writes STAR, LSTAR, FMASK and KERNEL_GS_BASE"
+    else
+        fail "F-082 the body does not write all four registers"
+    fi
+
+    # a plain write to EFER would clear LME and LMA and fault the next instruction
+    if printf '%s' "$body" | grep -q 'msr_read(MSR_EFER) | EFER_SCE'; then
+        pass "F-082 SCE is set by reading EFER and writing it back"
+    else
+        fail "F-082 the body does not set SCE without clearing the rest of EFER"
+    fi
+
+    # arming the gate is not filling it: a registration here would make F-082 and F-083
+    # one unit and hide the dependency
+    if printf '%s' "$body" | grep -q 'syscall_register'; then
+        fail "F-082 syscall_init registers a handler"
+    else
+        pass "F-082 syscall_init arms the gate and leaves the table alone"
+    fi
+
+    local cap="$BUILD/ser_sysc_082.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-082 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+    hexeq() { [ -n "$(f "$1")" ] && [ "$(( $(f "$1") ))" -eq "$(( $2 ))" ]; }
+
+    if hexeq star 0x0010000800000000; then
+        pass "F-082 STAR carries KERNEL_DS high and KERNEL_CS low"
+    else
+        fail "F-082 STAR $(f star), expected 0x0010000800000000"
+    fi
+
+    if hexeq lstar 0x1; then
+        pass "F-082 LSTAR holds the address of syscall_entry_asm"
+    else
+        fail "F-082 LSTAR does not hold syscall_entry_asm"
+    fi
+
+    if hexeq fmask 0x600; then
+        pass "F-082 FMASK clears IF and DF on entry"
+    else
+        fail "F-082 FMASK $(f fmask), expected 0x600"
+    fi
+
+    if hexeq efer 0x1; then
+        pass "F-082 EFER.SCE is set"
+    else
+        fail "F-082 EFER.SCE is not set"
+    fi
+
+    if hexeq kgs 0x1; then
+        pass "F-082 KERNEL_GS_BASE points at this CPU's block"
+    else
+        fail "F-082 KERNEL_GS_BASE does not point at cpu_local 0"
+    fi
+}
+
+unit_f083() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-083 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "syscall_register" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-083 syscall_register is not a published function with a body"
+        return
+    fi
+    pass "F-083 syscall_register is published"
+
+    # the twelve numbers of section 3.6 and the width of the table
+    local nums="$ROOT/abi/syscall_numbers.h"
+    local missing=""
+    for name in SYS_NULL SYS_YIELD SYS_EXIT SYS_READ_ASYNC SYS_GPU_SUBMIT \
+                SYS_AUDIO_SUBMIT SYS_THREAD_CREATE SYS_THREAD_EXIT SYS_MAP_PACK \
+                SYS_CLOCK MAX_SYSCALL; do
+        grep -q "define $name" "$nums" || missing="$missing $name"
+    done
+    if [ -z "$missing" ]; then
+        pass "F-083 every number of section 3.6 is named in abi/syscall_numbers.h"
+    else
+        fail "F-083 abi/syscall_numbers.h is missing:$missing"
+    fi
+
+    if grep -q 'define MAX_SYSCALL 16U' "$nums"; then
+        pass "F-083 the table is sixteen slots wide"
+    else
+        fail "F-083 MAX_SYSCALL is not 16"
+    fi
+
+    if grep -q 'extern syscall_fn_t g_syscall_table\[MAX_SYSCALL\];' \
+       "$ROOT/kernel/arch/x86_64/syscall/include/syscall_gateway.h"; then
+        pass "F-083 the table is published at the width of MAX_SYSCALL"
+    else
+        fail "F-083 the header does not declare the table"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t syscall_register\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_table.c")
+
+    # an index past the array is a stop, and a guard that refuses is what survives an
+    # assertion compiled out
+    if printf '%s' "$body" | grep -q 'GEOS_ASSERT(n < MAX_SYSCALL);' \
+       && printf '%s' "$body" | grep -q 'n >= MAX_SYSCALL'; then
+        pass "F-083 a number past the table is asserted and then refused"
+    else
+        fail "F-083 the body does not both assert and guard the index"
+    fi
+
+    if [ "$(printf '%s' "$body" | grep -c 'return GEO_E_BUSY;')" -ge 2 ]; then
+        pass "F-083 a slot already taken is refused with GEO_E_BUSY"
+    else
+        fail "F-083 the body has no GEO_E_BUSY refusal"
+    fi
+
+    local cap="$BUILD/ser_sysc_083.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-083 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+    hexeq() { [ -n "$(f "$1")" ] && [ "$(( $(f "$1") ))" -eq "$(( $2 ))" ]; }
+
+    if hexeq regnull 0x0 && hexeq regyield 0x0 && hexeq regexit 0x0; then
+        pass "F-083 three numbers are claimed, one per handler"
+    else
+        fail "F-083 a first registration was refused: $(f regnull) $(f regyield) $(f regexit)"
+    fi
+
+    if hexeq regdup 0xfffffffffffffff9; then
+        pass "F-083 claiming a taken number answers GEO_E_BUSY"
+    else
+        fail "F-083 the second claim answered $(f regdup), expected -7"
+    fi
+
+    if hexeq table 0x1; then
+        pass "F-083 the slot holds the handler it was given"
+    else
+        fail "F-083 the table slot does not hold sys_null"
+    fi
+}
+
+unit_f084() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-084 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "syscall_dispatch" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-084 syscall_dispatch is not a published function with a body"
+        return
+    fi
+    pass "F-084 syscall_dispatch is published"
+
+    local body
+    body=$(awk '/^geos_status_t syscall_dispatch\(/,/^}/' \
+        "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    # the out slot is written before anything can refuse, because the assembly reads it
+    # whatever the status is
+    if printf '%s' "$body" | grep -q '\*out = 0;'; then
+        pass "F-084 the out slot is cleared first"
+    else
+        fail "F-084 the out slot is not cleared before the refusals"
+    fi
+
+    if printf '%s' "$body" | grep -q 'frame == 0 || out == 0' \
+       && printf '%s' "$body" | grep -q 'return GEO_E_FAULT;'; then
+        pass "F-084 a null frame or a null out is GEO_E_FAULT"
+    else
+        fail "F-084 the body does not refuse a null pointer"
+    fi
+
+    if printf '%s' "$body" | grep -q 'frame->number >= MAX_SYSCALL'; then
+        pass "F-084 a number past the table is refused before the index"
+    else
+        fail "F-084 the body indexes the table without a bound"
+    fi
+
+    # a null slot is a call this kernel does not have
+    if [ "$(printf '%s' "$body" | grep -c 'return GEO_E_NOSYS;')" -ge 2 ]; then
+        pass "F-084 an unclaimed slot and an unknown number both answer GEO_E_NOSYS"
+    else
+        fail "F-084 the body does not answer GEO_E_NOSYS for a missing handler"
+    fi
+
+    if printf '%s' "$body" | grep -qE 'kmalloc|pmm_alloc'; then
+        fail "F-084 the dispatch allocates"
+    else
+        pass "F-084 the dispatch allocates nothing"
+    fi
+
+    local cap="$BUILD/ser_sysc_084.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-084 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+    hexeq() { [ -n "$(f "$1")" ] && [ "$(( $(f "$1") ))" -eq "$(( $2 ))" ]; }
+
+    if hexeq call 0x0; then
+        pass "F-084 a registered call answers GEO_OK"
+    else
+        fail "F-084 the dispatch answered $(f call)"
+    fi
+
+    if hexeq nosys 0xfffffffffffffff6 && hexeq range 0xfffffffffffffff6; then
+        pass "F-084 an unclaimed slot and a number past the table both answer GEO_E_NOSYS"
+    else
+        fail "F-084 nosys $(f nosys) range $(f range), expected -10 for both"
+    fi
+
+    if hexeq zeroed 0x1; then
+        pass "F-084 the out slot is zero when the call is refused"
+    else
+        fail "F-084 a refused call left its out slot untouched"
+    fi
+
+    if hexeq nframe 0xfffffffffffffffd && hexeq nout 0xfffffffffffffffd; then
+        pass "F-084 a null frame and a null out answer GEO_E_FAULT"
+    else
+        fail "F-084 nframe $(f nframe) nout $(f nout), expected -3 for both"
+    fi
+}
+
+unit_f085() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-085 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "sys_null" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-085 sys_null is not a published function with a body"
+        return
+    fi
+    pass "F-085 sys_null is published"
+
+    local body
+    body=$(awk '/^geos_status_t sys_null\(/,/^}/' \
+        "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    # EP-02 measures the cost of crossing the gate, so the reference call does one thing
+    # and that thing is the clock; anything else would be measured too
+    if printf '%s' "$body" | grep -q '\*out = read_tsc();'; then
+        pass "F-085 the reference call returns the time stamp counter"
+    else
+        fail "F-085 sys_null does not return the counter"
+    fi
+
+    if printf '%s' "$body" | grep -qE 'kmalloc|pmm_alloc|scheduler_'; then
+        fail "F-085 sys_null does work that EP-02 would measure"
+    else
+        pass "F-085 sys_null does nothing but read the counter"
+    fi
+
+    local cap="$BUILD/ser_sysc_085.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-085 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+    hexeq() { [ -n "$(f "$1")" ] && [ "$(( $(f "$1") ))" -eq "$(( $2 ))" ]; }
+
+    if hexeq call 0x0 && hexeq value 0x1; then
+        pass "F-085 the call answers GEO_OK and leaves a non-zero counter in its out slot"
+    else
+        fail "F-085 call $(f call) value $(f value)"
+    fi
+}
+
+unit_f086() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-086 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "sys_yield" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-086 sys_yield is not a published function with a body"
+        return
+    fi
+    pass "F-086 sys_yield is published"
+
+    local body
+    body=$(awk '/^geos_status_t sys_yield\(/,/^}/' \
+        "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    # the yield of a Ring 3 thread is the yield of any thread: one path, so that a
+    # cooperative loop and an interrupted one cost the same
+    if printf '%s' "$body" | grep -q 'scheduler_yield();'; then
+        pass "F-086 the call goes through scheduler_yield"
+    else
+        fail "F-086 sys_yield does not reach the scheduler"
+    fi
+
+    local cap="$BUILD/ser_sysc_086.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-086 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f yield)" = "0x0" ]; then
+        pass "F-086 a yield with nothing to give up answers GEO_OK"
+    else
+        fail "F-086 yield $(f yield), expected 0x0"
+    fi
+}
+
+unit_f087() {
+    require_tools
+
+    local dir=build/sysc_demo
+    if ! demo_build "$dir" SYSCALL_UNIT_DEMO=1; then
+        fail "F-087 the demo image did not build, see $BUILD/sysc_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "sys_exit" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-087 sys_exit is not a published function with a body"
+        return
+    fi
+    pass "F-087 sys_exit is published"
+
+    local body
+    body=$(awk '/^__attribute__\(\(noreturn\)\) geos_status_t sys_exit\(/,/^}/' \
+        "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    if printf '%s' "$body" | grep -q 'thread_exit();'; then
+        pass "F-087 the call ends the thread through thread_exit"
+    else
+        fail "F-087 sys_exit does not call thread_exit"
+    fi
+
+    # a call that ends a thread has no value to return and no frame to restore
+    if printf '%s' "$body" | grep -q 'return '; then
+        fail "F-087 sys_exit contains a return"
+    else
+        pass "F-087 sys_exit has no return path"
+    fi
+
+    local cap="$BUILD/ser_sysc_087.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-087 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+    hexeq() { [ -n "$(f "$1")" ] && [ "$(( $(f "$1") ))" -eq "$(( $2 ))" ]; }
+
+    # the round trip: `back` is printed after thread_block returns, which only a wake
+    # from a thread that then left through SYS_EXIT can cause
+    if hexeq back 0x1 && hexeq zombie 0x3 && hexeq waited 0x0; then
+        pass "F-087 the thread that exited through the gate is a ZOMBIE and the blocked one runs"
+    else
+        fail "F-087 back $(f back) zombie $(f zombie) waited $(f waited)"
+    fi
+
+    # the thrower must not come back: its two lines are the proof that it did not
+    if [ -z "$(f returned)" ] && [ -z "$(f wrong)" ]; then
+        pass "F-087 the gate did not return to the thread that called it"
+    else
+        fail "F-087 the dispatch returned to its caller, or ran the wrong thread"
+    fi
+
+    if hexeq ptable 0x0 && hexeq clean 0x1; then
+        pass "F-087 the demo ends clean"
+    else
+        fail "F-087 ptable $(f ptable) clean $(f clean)"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -8926,6 +9377,12 @@ case "${1:-all}" in
     F-079|f079) unit_f079 ;;
     F-080|f080) unit_f080 ;;
     F-081|f081) unit_f081 ;;
+    F-082|f082) unit_f082 ;;
+    F-083|f083) unit_f083 ;;
+    F-084|f084) unit_f084 ;;
+    F-085|f085) unit_f085 ;;
+    F-086|f086) unit_f086 ;;
+    F-087|f087) unit_f087 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -8933,7 +9390,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -92,6 +92,12 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-079 | `thread_exit` | `kernel/exec/thread.c` | `tests/unit_test.sh F-079` | green |
 | F-080 | `thread_block` | `kernel/exec/thread.c` | `tests/unit_test.sh F-080` | green |
 | F-081 | `thread_wake` | `kernel/exec/thread.c` | `tests/unit_test.sh F-081` | green |
+| F-082 | `syscall_init` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-082` | green |
+| F-083 | `syscall_register` | `kernel/arch/x86_64/syscall/syscall_table.c` | `tests/unit_test.sh F-083` | green |
+| F-084 | `syscall_dispatch` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-084` | green |
+| F-085 | `sys_null` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-085` | green |
+| F-086 | `sys_yield` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-086` | green |
+| F-087 | `sys_exit` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-087` | green |
 
 ## Working environment
 
@@ -342,7 +348,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-082 and beyond, nothing written.
+Not yet verified: F-088 and beyond, nothing written.
 
 ## Notes on F-051
 

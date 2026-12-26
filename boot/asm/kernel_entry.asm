@@ -217,6 +217,9 @@ extern demo_elf_run
 %ifdef EXEC_DEMO
 extern demo_exec_run
 %endif
+%ifdef SYSCALL_UNIT_DEMO
+extern demo_syscall_run
+%endif
 
 section .text
 kernel_entry:
@@ -529,6 +532,9 @@ kernel_entry:
 %endif
 %ifdef EXEC_DEMO
     call demo_exec_run
+%endif
+%ifdef SYSCALL_UNIT_DEMO
+    call demo_syscall_run
 %endif
     mov rdi, rbx
     call kernel_main

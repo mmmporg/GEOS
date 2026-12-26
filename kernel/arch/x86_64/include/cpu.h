@@ -29,6 +29,23 @@
 #define MSR_KERNEL_GS_BASE 0xC0000102U  /* the other half, exchanged by swapgs */
 #define MSR_PAT            0x00000277U  /* F-051: the pattern table, PA4 for write combining */
 
+/* F-082. The four registers of the SYSCALL gate, sheet section 3.4. STAR carries both
+ * selectors in one word -- SYSCALL loads CS/SS from its top half on the way in, SYSRET
+ * from its bottom half on the way out -- and the two halves are not symmetric: the
+ * return half wants the Ring 3 pair first, which is why it is written shifted left by
+ * 48 and the entry half by 32. */
+#define MSR_EFER           0xC0000080U
+#define MSR_STAR           0xC0000081U
+#define MSR_LSTAR          0xC0000082U
+#define MSR_FMASK          0xC0000084U
+
+/* EFER bits. SCE is the one that makes SYSCALL exist at all: with it clear the
+ * instruction is #UD, and the gate would be armed everywhere except in the opcode. */
+#define EFER_SCE           (1ULL << 0)
+#define EFER_LME           (1ULL << 8)
+#define EFER_LMA           (1ULL << 10)
+#define EFER_NXE           (1ULL << 11)
+
 /* The pattern table indexes memory types eight at a time, PA0 to PA7, each one byte
  * of the MSR. Only the entry this kernel programs is here; the rest keep the values
  * the processor reset them to, which are the Intel defaults (WB, WT, UC-, UC). */
