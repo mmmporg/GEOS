@@ -7620,6 +7620,27 @@ demo_run() {
     return 0
 }
 
+# the NVMe variant needs a disk attached: the image alone finds no controller, and a
+# driver with no device behind it proves nothing. One sparse file, made once per build
+# tree, so the price is paid on the first run only.
+demo_run_nvme() {
+    local dir=$1
+    local cap=$2
+    local marker=$3
+    local disk="$BUILD/nvme.img"
+
+    if [ ! -f "$disk" ]; then
+        truncate -s 64M "$disk"
+    fi
+
+    qemu_until "$cap" "$marker" 120 \
+        -machine q35 -m 512M -cdrom "$dir/geos.iso" -boot d -display none -no-reboot \
+        -drive "file=$disk,if=none,id=nvme0" -device "nvme,serial=deadbeef,drive=nvme0"
+    [ -s "$cap" ] || return 1
+    tr -d '\r' < "$cap" > "$cap.clean"
+    return 0
+}
+
 unit_f060() {
     require_tools
 
@@ -9658,6 +9679,290 @@ print $2, $3, $4; exit }')
     fi
 }
 
+# F-102 to F-106 share the NVMe variant: one image, one controller, one dump. The disk is
+# attached by demo_run_nvme, because a driver proved against no device proves nothing.
+nvme_published() {
+    local dir=$1 unit=$2 name=$3
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk -v n="$name" '$5 == "GLOBAL" && $8 == n {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "$unit $name is not a published function with a body"
+        return 1
+    fi
+    pass "$unit $name is published"
+    return 0
+}
+
+nvme_dump() {
+    local dir=$1 cap=$2 unit=$3
+    if ! demo_run_nvme "$dir" "$cap" '^clean '; then
+        fail "$unit the demo produced no serial output"
+        return 1
+    fi
+    return 0
+}
+
+unit_f102() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-102 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-102 nvme_init || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_init\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'pci_enable_device' \
+       && printf '%s' "$body" | grep -q 'pci_bar_read' \
+       && printf '%s' "$body" | grep -q 'vmm_map_mmio'; then
+        pass "F-102 the bus is enabled and BAR0 mapped before the controller is touched"
+    else
+        fail "F-102 the controller would be addressed through an unmapped or disabled BAR"
+    fi
+
+    # the interface forces the order: the queues exist before EN, and the reset comes
+    # before both because it clears what was built
+    local rst qinit ena
+    rst=$(printf '%s' "$body" | grep -n 'nvme_reset()' | head -1 | cut -d: -f1)
+    qinit=$(printf '%s' "$body" | grep -n 'nvme_queue_init' | head -1 | cut -d: -f1)
+    ena=$(printf '%s' "$body" | grep -n 'nvme_enable' | head -1 | cut -d: -f1)
+    if [ -n "$rst" ] && [ -n "$qinit" ] && [ -n "$ena" ] \
+       && [ "$rst" -lt "$qinit" ] && [ "$qinit" -lt "$ena" ]; then
+        pass "F-102 reset, then queue, then enable: the order the interface requires"
+    else
+        fail "F-102 the bring-up order is not reset -> queue -> enable"
+    fi
+
+    # the doorbell stride comes from CAP, never assumed: a stride of four is not universal
+    if printf '%s' "$body" | grep -q 'NVME_DSTRD_SHIFT'; then
+        pass "F-102 the doorbell stride is read from CAP"
+    else
+        fail "F-102 the doorbell stride is assumed"
+    fi
+
+    local cap="$BUILD/ser_nvme_102.txt"
+    nvme_dump "$dir" "$cap" F-102 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f found)" = "0x1" ]; then
+        pass "F-102 a controller answered on the bus"
+    else
+        fail "F-102 no class 0x01/0x08 function was found"
+        return
+    fi
+
+    if [ "$(f init)" = "0x0" ]; then
+        pass "F-102 init returned GEO_OK with the queue in place and the controller ready"
+    else
+        fail "F-102 init $(f init)"
+    fi
+
+    if [ "$(f cap)" != "0x0" ] && [ "$(f depth)" = "0x400" ]; then
+        pass "F-102 CAP read through the mapped window, depth capped at 1024"
+    else
+        fail "F-102 cap $(f cap) depth $(f depth), expected a non zero CAP and 0x400"
+    fi
+}
+
+unit_f103() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-103 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-103 nvme_reset || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_reset\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q '~NVME_CC_EN'; then
+        pass "F-103 the enable bit is cleared with the rest of CC preserved"
+    else
+        fail "F-103 CC is overwritten rather than cleared of its enable bit"
+    fi
+
+    if printf '%s' "$body" | grep -q 'NVME_CSTS_RDY' \
+       && printf '%s' "$body" | grep -q 'NVME_POLL_LIMIT'; then
+        pass "F-103 the ready bit is polled with a bound, and a timeout is reported"
+    else
+        fail "F-103 the stop is not confirmed by a bounded poll of CSTS.RDY"
+    fi
+
+    if printf '%s' "$body" | grep -q 'NVME_INTMS'; then
+        pass "F-103 every interrupt is masked once the controller has stopped"
+    else
+        fail "F-103 a stopped controller can still raise an interrupt"
+    fi
+
+    local cap="$BUILD/ser_nvme_103.txt"
+    nvme_dump "$dir" "$cap" F-103 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f reset)" = "0x0" ] && [ "$(f rdy0)" = "0x1" ]; then
+        pass "F-103 a running controller stopped under command and CSTS.RDY went to zero"
+    else
+        fail "F-103 reset $(f reset) rdy0 $(f rdy0)"
+    fi
+}
+
+unit_f104() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-104 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-104 nvme_enable || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_enable\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'NVME_AQA' \
+       && printf '%s' "$body" | grep -q 'NVME_ASQ' \
+       && printf '%s' "$body" | grep -q 'NVME_ACQ'; then
+        pass "F-104 the two queue addresses are written before the controller is started"
+    else
+        fail "F-104 the controller could be started with addresses that mean nothing"
+    fi
+
+    if printf '%s' "$body" | grep -q 'NVME_CC_EN | NVME_CC_IOSQES | NVME_CC_IOCQES'; then
+        pass "F-104 CC carries enable and both entry sizes in one write"
+    else
+        fail "F-104 the entry sizes are not part of the write that enables"
+    fi
+
+    if printf '%s' "$body" | grep -q 'NVME_CSTS_RDY'; then
+        pass "F-104 readiness is polled, not assumed from the write"
+    else
+        fail "F-104 enable returns before the controller says it is ready"
+    fi
+
+    local cap="$BUILD/ser_nvme_104.txt"
+    nvme_dump "$dir" "$cap" F-104 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f enable)" = "0x0" ] && [ "$(f rdy1)" = "0x1" ]; then
+        pass "F-104 a stopped controller started again and CSTS.RDY rose"
+    else
+        fail "F-104 enable $(f enable) rdy1 $(f rdy1)"
+    fi
+}
+
+unit_f105() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-105 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-105 nvme_queue_init || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_queue_init\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if [ "$(printf '%s' "$body" | grep -c 'pmm_alloc_contiguous')" = "2" ]; then
+        pass "F-105 both runs are contiguous: one base address is what the controller takes"
+    else
+        fail "F-105 a queue run is not allocated contiguously"
+    fi
+
+    if printf '%s' "$body" | grep -q 'GEO_E_NOMEM'; then
+        pass "F-105 an exhausted allocator is reported, and the first run is released"
+    else
+        fail "F-105 a failed allocation would leave a queue half built"
+    fi
+
+    if printf '%s' "$body" | grep -q 'queue->phase = 1U'; then
+        pass "F-105 the phase starts at one"
+    else
+        fail "F-105 the phase does not start at one: the first completion reads as stale"
+    fi
+
+    local cap="$BUILD/ser_nvme_105.txt"
+    nvme_dump "$dir" "$cap" F-105 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f qalign)" = "0x1" ] && [ "$(f phase)" = "0x1" ] && [ "$(f qid)" = "0x0" ]; then
+        pass "F-105 the queue is 4 KiB aligned, phase one, and the admin queue"
+    else
+        fail "F-105 qalign $(f qalign) phase $(f phase) qid $(f qid)"
+    fi
+}
+
+unit_f106() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-106 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-106 nvme_submit || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_submit\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'next_cid'; then
+        pass "F-106 the command id comes from the controller's counter"
+    else
+        fail "F-106 the command id is not stamped"
+    fi
+
+    if printf '%s' "$body" | grep -q 'nvme_barrier'; then
+        pass "F-106 the entry is in memory before the bell rings"
+    else
+        fail "F-106 the bell can ring on a half written entry"
+    fi
+
+    if printf '%s' "$body" | grep -q 'GEO_E_BUSY' \
+       && printf '%s' "$body" | grep -q 'NVME_DOORBELL_SQ'; then
+        pass "F-106 a full queue is refused rather than overwritten, and the bell is the interface's"
+    else
+        fail "F-106 the full queue or the doorbell is not handled"
+    fi
+
+    local cap="$BUILD/ser_nvme_106.txt"
+    nvme_dump "$dir" "$cap" F-106 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f submit)" = "0x0" ] && [ "$(f cid)" = "0x0" ] && [ "$(f sqtail)" = "0x1" ]; then
+        pass "F-106 an Identify entry was accepted, id zero, tail moved by one"
+    else
+        fail "F-106 submit $(f submit) cid $(f cid) sqtail $(f sqtail)"
+    fi
+
+    if [ "$(f submit2)" = "0x0" ] && [ "$(f cid2)" = "0x1" ]; then
+        pass "F-106 a second submission takes the next id"
+    else
+        fail "F-106 submit2 $(f submit2) cid2 $(f cid2), expected 0 and 1"
+    fi
+
+    if [ "$(f subnull)" = "0xffffffffffffffff" ]; then
+        pass "F-106 a null entry is refused rather than dereferenced"
+    else
+        fail "F-106 subnull $(f subnull), expected -1"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -9898,6 +10203,11 @@ case "${1:-all}" in
     F-099|f099) unit_f099 ;;
     F-100|f100) unit_f100 ;;
     F-101|f101) unit_f101 ;;
+    F-102|f102) unit_f102 ;;
+    F-103|f103) unit_f103 ;;
+    F-104|f104) unit_f104 ;;
+    F-105|f105) unit_f105 ;;
+    F-106|f106) unit_f106 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -9905,7 +10215,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

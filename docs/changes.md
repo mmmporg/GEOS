@@ -3003,3 +3003,51 @@ after 0x1  clean 0x1`
 **Fifteen checks across the two units** (8, 7). `Makefile` gains `PS2_DEMO` in both `CFLAGS`
 and `ASFLAGS` and `kernel_entry.asm` the call, both written before the first build. F-010,
 F-014 and F-019 rerun to prove the boot path and the eight step table still hold.
+
+## F-102 to F-106: the disk answers
+
+`nvme.c` turns a discovered function into a working controller, stops it under command,
+starts it again, lays out the admin queue, and hands it one command.
+
+The order in `nvme_init` is the interface's, not a preference: memory decoding on, BAR0
+mapped non cached, reset, queue, then enable -- because the write that sets `CC.EN` is the
+write at which the controller fetches `ASQ` and `ACQ`. A controller enabled before its
+queues exist fetches two physical addresses that mean nothing. `nvme_reset` clears `CC.EN`
+and polls `CSTS.RDY` down, then masks every interrupt; `nvme_enable` writes `AQA`, `ASQ`,
+`ACQ`, then `CC` with enable and both entry sizes, and polls the ready bit up. Every wait is
+bounded and returns `GEO_E_TIMEOUT`, so a dead controller is a message rather than a hang.
+
+`nvme_queue_init` allocates two contiguous runs, zeroes them through the direct map, keeps
+both the physical and the virtual base, and starts the phase at one. `nvme_submit` stamps
+the command id into bits 31:16 of `CDW0` from a wrapping counter, copies the entry, reaches
+the compiler barrier, advances the tail and rings the doorbell -- one slot always free, a
+full queue `GEO_E_BUSY`, never a wait.
+
+Three things the sheet does not say, recorded in the header instead of hidden:
+
+- section 3.7 names the submission doorbell and no completion bell; `NVME_DOORBELL_CQ` is
+  the odd slot of the same pair, derived rather than invented.
+- `INTMS`/`INTMC` are used by F-103 and named nowhere. `0x0C` and `0x10`.
+- section 6.2's `GEOS_MMIO_*` macros and `GEOS_WMB` do not exist in the tree -- `pci.c`
+  dereferences its window by hand for the same reason. The four accessors and the barrier
+  are local to the driver, and they are exactly what a later `port.h` would replace.
+
+`VEC_NVME` is deliberately **not** registered by F-102. The sheet lists it there, but the
+handler it would install is F-108, and a vector with no handler is a panic; the registration
+belongs to the unit that writes the handler. The controller's interrupt set stays masked
+until then, and polling is the path this block verifies.
+
+The variant needs a disk: `demo_run_nvme` attaches a 64 MiB sparse image as
+`-device nvme,serial=deadbeef,drive=nvme0`, made once per build tree. Against no device the
+demo prints `found 0x0` and stops, which is the honest answer for a machine with no disk.
+
+Nineteen values, green:
+
+`found 0x1  init 0x0  cap 0x4018200f0107ff  dstrd 0x0  depth 0x400  reset 0x0  rdy0 0x1
+enable 0x0  rdy1 0x1  qid 0x0  phase 0x1  qalign 0x1  submit 0x0  cid 0x0  sqtail 0x1
+submit2 0x0  cid2 0x1  subnull 0xffffffffffffffff  clean 0x1`
+
+**Twenty-nine checks across the five units** (7, 5, 5, 5, 7). `Makefile` gains `NVME_DEMO` in
+both `CFLAGS` and `ASFLAGS` and `kernel_entry.asm` the call. F-010, F-014 and F-019 rerun;
+F-019 needed the default image rebuilt, because the module's objects moved
+`g_cpu_locals` by a page and the test compares the two addresses it finds.

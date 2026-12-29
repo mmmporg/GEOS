@@ -106,6 +106,11 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-099 | `pci_msi_enable` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-099` | green |
 | F-100 | `ps2_init` | `kernel/drivers/io/ps2.c` | `tests/unit_test.sh F-100` | green |
 | F-101 | `ps2_poll` | `kernel/drivers/io/ps2.c` | `tests/unit_test.sh F-101` | green |
+| F-102 | `nvme_init` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-102` | green |
+| F-103 | `nvme_reset` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-103` | green |
+| F-104 | `nvme_enable` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-104` | green |
+| F-105 | `nvme_queue_init` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-105` | green |
+| F-106 | `nvme_submit` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-106` | green |
 
 ## Working environment
 
@@ -356,7 +361,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-102 and beyond, nothing written.
+Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-107 and beyond, nothing written.
 
 ## Notes on F-051
 
