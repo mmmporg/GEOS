@@ -2961,3 +2961,45 @@ clean 0x1`
 both `CFLAGS` and `ASFLAGS`, `kernel_entry.asm` the call, both before the first build, so the
 variant cost no extra build round trip. F-010, F-014 and F-019 rerun to prove the boot path
 and the eight step table still hold.
+
+## F-100 to F-101: the controller that answers
+
+`ps2.c` takes the 8042 out of whatever state the firmware left it in, gives the keyboard a
+vector of its own, and hands a scan code back through a ring the interrupt fills and nothing
+else touches.
+
+`ps2_init` (F-100) puts both device ports out of service, flushes the output buffer, reads the
+configuration byte, sets the keyboard's interrupt bit and clears the clock-off bit -- the
+inverted one, which is the failure that looks like a dead driver -- then registers the handler,
+routes IRQ1 to `VEC_PS2`, raises `enabled`, and only then puts the keyboard port back in
+service. Handler, then pin, then port: each step is what makes the next one safe, and the test
+reads that order out of the source rather than trusting a comment.
+
+`ps2_poll` (F-101) is straight line: a null output, then `head == tail`, then one byte and a
+masked tail. The ring is the sheet's `buffer[8]`, which is eight slots and seven usable ones,
+because `head == tail` already means empty and a count would be a fifth field the sheet does
+not have.
+
+The handler between the two units owns no number, and that is stated rather than glossed: the
+sheet says the buffer is filled by IRQ 1/12 and names no function for the filling. It reads
+exactly one byte per interrupt -- a second read would block or steal the next byte -- and drops
+instead of waiting when the ring is full.
+
+Sheet gap: section 3.5 names no vector for the keyboard, stopping at `VEC_AUDIO 0x43` and
+jumping to the IPIs at `0x50`. `VEC_PS2 0x44` is the next free one. Recorded, not hidden, in
+the same way as the structure sizes that did not add up.
+
+The demo arms the I/O APIC and the local unit itself, since neither is a boot step of
+`kernel_main` yet, and then manufactures a scan code with the controller's write-output
+command: nobody is typing on that machine, and the byte still crosses the whole path -- 8042,
+redirection entry, gate, dispatch, handler, ring -- which is what makes the key evidence of
+the chain rather than of a function.
+
+Nine values, green:
+
+`size 0x10  enabled 0x1  empty 0x1  nullout 0x1  sc1 0x1c  empty2 0x1  drained 0x7
+after 0x1  clean 0x1`
+
+**Fifteen checks across the two units** (8, 7). `Makefile` gains `PS2_DEMO` in both `CFLAGS`
+and `ASFLAGS` and `kernel_entry.asm` the call, both written before the first build. F-010,
+F-014 and F-019 rerun to prove the boot path and the eight step table still hold.

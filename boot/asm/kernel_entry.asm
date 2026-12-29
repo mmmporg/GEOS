@@ -223,6 +223,9 @@ extern demo_syscall_run
 %ifdef PCI_DEMO
 extern demo_pci_run
 %endif
+%ifdef PS2_DEMO
+extern demo_ps2_run
+%endif
 
 section .text
 kernel_entry:
@@ -541,6 +544,9 @@ kernel_entry:
 %endif
 %ifdef PCI_DEMO
     call demo_pci_run
+%endif
+%ifdef PS2_DEMO
+    call demo_ps2_run
 %endif
     mov rdi, rbx
     call kernel_main

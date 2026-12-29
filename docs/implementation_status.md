@@ -104,6 +104,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-097 | `pci_bar_read` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-097` | green |
 | F-098 | `pci_enable_device` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-098` | green |
 | F-099 | `pci_msi_enable` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-099` | green |
+| F-100 | `ps2_init` | `kernel/drivers/io/ps2.c` | `tests/unit_test.sh F-100` | green |
+| F-101 | `ps2_poll` | `kernel/drivers/io/ps2.c` | `tests/unit_test.sh F-101` | green |
 
 ## Working environment
 
@@ -354,7 +356,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-100 and beyond, nothing written.
+Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-102 and beyond, nothing written.
 
 ## Notes on F-051
 

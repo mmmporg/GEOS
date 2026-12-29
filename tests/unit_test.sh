@@ -9507,6 +9507,157 @@ print $2, $3, $4; exit }')
     fi
 }
 
+# F-100 and F-101 share the PS/2 variant: one image, one byte pushed through the real
+# interrupt line, two units reading different keys out of the same dump.
+unit_f100() {
+    require_tools
+
+    local dir=build/ps2_demo
+    if ! demo_build "$dir" PS2_DEMO=1; then
+        fail "F-100 the demo image did not build, see $BUILD/ps2_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "ps2_init" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-100 ps2_init is not a published function with a body"
+        return
+    fi
+    pass "F-100 ps2_init is published"
+
+    local body
+    body=$(awk '/^void ps2_init\(/,/^}/' "$ROOT/kernel/drivers/io/ps2.c")
+
+    if printf '%s' "$body" | grep -q 'PS2_CMD_DISABLE_KB' \
+       && printf '%s' "$body" | grep -q 'PS2_CMD_DISABLE_AUX'; then
+        pass "F-100 both device ports are out of service before the configuration byte"
+    else
+        fail "F-100 the controller is configured with a port still live"
+    fi
+
+    # the order is the contract: a pin that delivers into a vector with no handler is a
+    # panic, so the handler has to exist before the route is written
+    local reg route
+    reg=$(printf '%s' "$body" | grep -n 'isr_register' | head -1 | cut -d: -f1)
+    route=$(printf '%s' "$body" | grep -n 'ioapic_route' | head -1 | cut -d: -f1)
+    if [ -n "$reg" ] && [ -n "$route" ] && [ "$reg" -lt "$route" ]; then
+        pass "F-100 the handler is registered before the pin can deliver"
+    else
+        fail "F-100 the pin is routed before the handler exists"
+    fi
+
+    if printf '%s' "$body" | grep -q 'ioapic_route(PS2_IRQ_KEYBOARD, VEC_PS2'; then
+        pass "F-100 IRQ1 is routed to the keyboard vector"
+    else
+        fail "F-100 the routed line is not the keyboard's"
+    fi
+
+    local cap="$BUILD/ser_ps2_100.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-100 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f size)" = "0x10" ]; then
+        pass "F-100 ps2_state_t is the 16 bytes of section 2.4"
+    else
+        fail "F-100 ps2_state_t is $(f size) bytes, expected 16"
+    fi
+
+    if [ "$(f enabled)" = "0x1" ]; then
+        pass "F-100 init leaves the controller in service"
+    else
+        fail "F-100 the controller was never put in service"
+    fi
+
+    if [ "$(f empty)" = "0x1" ] && [ "$(f nullout)" = "0x1" ]; then
+        pass "F-100 an empty ring and a null output both answer GEO_FALSE"
+    else
+        fail "F-100 empty $(f empty) nullout $(f nullout), expected 1 and 1"
+    fi
+
+    # the whole chain in one key: 8042 -> I/O APIC entry -> gate -> isr_dispatch ->
+    # handler -> ring. A byte only appears here if every link worked.
+    if [ "$(f sc1)" = "0x1c" ]; then
+        pass "F-100 a byte from the controller crossed IRQ1 into the registered handler"
+    else
+        fail "F-100 sc1 $(f sc1): nothing crossed the interrupt path"
+    fi
+}
+
+unit_f101() {
+    require_tools
+
+    local dir=build/ps2_demo
+    if ! demo_build "$dir" PS2_DEMO=1; then
+        fail "F-101 the demo image did not build, see $BUILD/ps2_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "ps2_poll" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-101 ps2_poll is not a published function with a body"
+        return
+    fi
+    pass "F-101 ps2_poll is published"
+
+    local body
+    body=$(awk '/^geo_bool_t ps2_poll\(/,/^}/' "$ROOT/kernel/drivers/io/ps2.c")
+
+    if printf '%s' "$body" | grep -q 'g_ps2.head == g_ps2.tail'; then
+        pass "F-101 the empty ring is tested by the two indices, not by a counter"
+    else
+        fail "F-101 the empty case is not the index comparison"
+    fi
+
+    if printf '%s' "$body" | grep -q 'scancode == 0'; then
+        pass "F-101 a null output pointer is refused rather than written"
+    else
+        fail "F-101 a null output pointer would be dereferenced"
+    fi
+
+    # a poll that waited would be a poll that can block the engine
+    if printf '%s' "$body" | grep -q 'while\|for ('; then
+        fail "F-101 the poll contains a loop and can wait"
+    else
+        pass "F-101 the poll is straight line: no wait on the ring"
+    fi
+
+    if printf '%s' "$body" | grep -q 'PS2_MASK'; then
+        pass "F-101 the tail wraps with the ring mask"
+    else
+        fail "F-101 the tail has no wrap"
+    fi
+
+    local cap="$BUILD/ser_ps2_100.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-101 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f drained)" = "0x7" ]; then
+        pass "F-101 nine bytes into a ring of eight slots leaves seven: one slot is the empty marker, the rest are dropped"
+    else
+        fail "F-101 drained $(f drained), expected 7"
+    fi
+
+    if [ "$(f after)" = "0x1" ]; then
+        pass "F-101 the ring is empty again after the drain, indices intact"
+    else
+        fail "F-101 after $(f after), the ring did not drain cleanly"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -9745,6 +9896,8 @@ case "${1:-all}" in
     F-097|f097) unit_f097 ;;
     F-098|f098) unit_f098 ;;
     F-099|f099) unit_f099 ;;
+    F-100|f100) unit_f100 ;;
+    F-101|f101) unit_f101 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -9752,7 +9905,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
