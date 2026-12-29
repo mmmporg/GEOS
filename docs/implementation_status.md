@@ -98,6 +98,12 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-085 | `sys_null` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-085` | green |
 | F-086 | `sys_yield` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-086` | green |
 | F-087 | `sys_exit` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-087` | green |
+| F-094 | `pci_init` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-094` | green |
+| F-095 | `pci_enumerate` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-095` | green |
+| F-096 | `pci_find_class` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-096` | green |
+| F-097 | `pci_bar_read` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-097` | green |
+| F-098 | `pci_enable_device` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-098` | green |
+| F-099 | `pci_msi_enable` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-099` | green |
 
 ## Working environment
 
@@ -348,7 +354,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-088 and beyond, nothing written.
+Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-100 and beyond, nothing written.
 
 ## Notes on F-051
 

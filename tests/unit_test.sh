@@ -9151,6 +9151,362 @@ print $2, $3, $4; exit }')
     fi
 }
 
+# F-094 to F-099 share the PCI variant: one image, one dump, six units reading different
+# keys of it -- the same arrangement the syscall chain uses.
+unit_f094() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-094 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_init" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-094 pci_init is not a published function with a body"
+        return
+    fi
+    pass "F-094 pci_init is published"
+
+    local hdr="$ROOT/kernel/drivers/io/include/pci.h"
+    if grep -q 'define PCI_ECAM_ADDR' "$hdr" && grep -q 'PCI_ECAM_VIRT' "$hdr" \
+       && grep -q 'PCI_ECAM_SIZE 0x10000000ULL' "$hdr"; then
+        pass "F-094 the window is named: address macro, base and 256 MiB of span"
+    else
+        fail "F-094 pci.h does not carry the ECAM address, base and size"
+    fi
+
+    local body
+    body=$(awk '/^void pci_init\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    # a base that is only stored is a base the first read faults on: the window has to be
+    # mapped, and it has to be mapped uncached, which is what the false argument asks for
+    if printf '%s' "$body" | grep -q 'vmm_map_mmio(PCI_ECAM_VIRT' \
+       && printf '%s' "$body" | grep -q 'GEO_FALSE'; then
+        pass "F-094 the window is mapped uncached over a fixed kernel address"
+    else
+        fail "F-094 pci_init does not map the window"
+    fi
+
+    if printf '%s' "$body" | grep -q 'mcfg_base == 0'; then
+        pass "F-094 no MCFG base leaves the window closed rather than reading address 0"
+    else
+        fail "F-094 pci_init does not refuse a zero base"
+    fi
+
+    local cap="$BUILD/ser_pci_094.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-094 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f base)" = "0xffff900000000000" ]; then
+        pass "F-094 the demo reads through the mapped window"
+    else
+        fail "F-094 base $(f base), expected the mapped window at 0xffff900000000000"
+    fi
+}
+
+unit_f095() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-095 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_enumerate" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-095 pci_enumerate is not a published function with a body"
+        return
+    fi
+    pass "F-095 pci_enumerate is published"
+
+    local body
+    body=$(awk '/^void pci_enumerate\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    # a scan, not an append
+    if printf '%s' "$body" | grep -q 'g_pci_count = 0;'; then
+        pass "F-095 the registry is emptied before the walk"
+    else
+        fail "F-095 pci_enumerate does not reset the count"
+    fi
+
+    # function 0 decides whether the other seven exist; reading them anyway gets 0xFFFF
+    # and reports an empty slot where there is a single function device
+    if printf '%s' "$body" | grep -q 'PCI_HEADER_MULTI'; then
+        pass "F-095 the multi function bit decides how many functions are read"
+    else
+        fail "F-095 pci_enumerate reads all eight functions unconditionally"
+    fi
+
+    if printf '%s' "$body" | grep -q 'MAX_PCI_DEVICES'; then
+        pass "F-095 the registry stops at the sheet's 32 entries"
+    else
+        fail "F-095 pci_enumerate writes past the registry"
+    fi
+
+    local cap="$BUILD/ser_pci_095.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-095 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f count)" != "0x0" ] && [ "$(f vendor0)" = "0x8086" ]; then
+        pass "F-095 the machine enumerates and its first function is an Intel host bridge"
+    else
+        fail "F-095 count $(f count) vendor0 $(f vendor0)"
+    fi
+
+    if [ "$(f cb)" = "$(f again)" ] && [ "$(f again)" = "$(f count)" ]; then
+        pass "F-095 the callback sees every entry and a second scan yields the same table"
+    else
+        fail "F-095 cb $(f cb) again $(f again) count $(f count)"
+    fi
+}
+
+unit_f096() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-096 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_find_class" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-096 pci_find_class is not a published function with a body"
+        return
+    fi
+    pass "F-096 pci_find_class is published"
+
+    local body
+    body=$(awk '/^pci_device_t \*pci_find_class\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    if printf '%s' "$body" | grep -q 'class_code == class_code' \
+       && printf '%s' "$body" | grep -q 'subclass == subclass'; then
+        pass "F-096 the search compares both the class and the subclass"
+    else
+        fail "F-096 the search does not compare the pair"
+    fi
+
+    if printf '%s' "$body" | grep -q 'return 0;'; then
+        pass "F-096 a class that is not there answers null rather than the last entry"
+    else
+        fail "F-096 the search has no null answer"
+    fi
+
+    local cap="$BUILD/ser_pci_096.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-096 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f find)" = "0x1" ] && [ "$(f absent)" = "0x1" ]; then
+        pass "F-096 the host bridge is found and a pair that is absent is not"
+    else
+        fail "F-096 find $(f find) absent $(f absent)"
+    fi
+}
+
+unit_f097() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-097 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_bar_read" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-097 pci_bar_read is not a published function with a body"
+        return
+    fi
+    pass "F-097 pci_bar_read is published"
+
+    local body
+    body=$(awk '/^geos_status_t pci_bar_read\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    # the probe writes all ones: while it does, decoding has to be off, and the original
+    # word has to go back whatever happened in between
+    if printf '%s' "$body" | grep -q '0xFFFFFFFFU' \
+       && printf '%s' "$body" | grep -q 'command & ~PCI_CMD_MEM' \
+       && [ "$(printf '%s' "$body" | grep -c 'PCI_COMMAND, command')" -ge 1 ]; then
+        pass "F-097 the probe masks the address, cuts decoding, and restores both"
+    else
+        fail "F-097 the probe does not save, cut and restore the command register"
+    fi
+
+    # 32 bit arithmetic for a 32 bit register, 64 bit for a 64 bit one
+    if printf '%s' "$body" | grep -q 'uint32_t span = ~low_mask + 1U'; then
+        pass "F-097 a 32 bit register's span wraps in 32 bits"
+    else
+        fail "F-097 the span of a 32 bit register is computed in 64 bits"
+    fi
+
+    if printf '%s' "$body" | grep -q 'idx >= PCI_BAR_COUNT'; then
+        pass "F-097 an index past the six registers is refused"
+    else
+        fail "F-097 the index is not bounded"
+    fi
+
+    local cap="$BUILD/ser_pci_097.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-097 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f vbase)" = "0xfd000000" ] && [ "$(f vsize)" = "0x1000000" ]; then
+        pass "F-097 the display function's first BAR is 16 MiB at 0xfd000000"
+    else
+        fail "F-097 vbase $(f vbase) vsize $(f vsize), expected 0xfd000000 and 0x1000000"
+    fi
+
+    if [ "$(f barbad)" = "0xffffffffffffffff" ]; then
+        pass "F-097 a register index past the six is GEO_E_INVAL"
+    else
+        fail "F-097 barbad $(f barbad), expected -1"
+    fi
+}
+
+unit_f098() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-098 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_enable_device" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-098 pci_enable_device is not a published function with a body"
+        return
+    fi
+    pass "F-098 pci_enable_device is published"
+
+    local body
+    body=$(awk '/^geos_status_t pci_enable_device\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    if printf '%s' "$body" | grep -q 'PCI_CMD_MEM | PCI_CMD_BUSMASTER'; then
+        pass "F-098 Memory and BusMaster are set together"
+    else
+        fail "F-098 the command word does not carry both bits"
+    fi
+
+    # the read-back is what makes this a unit rather than an assignment
+    if printf '%s' "$body" | grep -q 'readback'; then
+        pass "F-098 the command register is read back"
+    else
+        fail "F-098 the function never checks that the write took"
+    fi
+
+    local cap="$BUILD/ser_pci_098.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-098 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f enable)" = "0x0" ]; then
+        pass "F-098 the display function accepted Memory and BusMaster"
+    else
+        fail "F-098 enable $(f enable), expected GEO_OK"
+    fi
+}
+
+unit_f099() {
+    require_tools
+
+    local dir=build/pci_demo
+    if ! demo_build "$dir" PCI_DEMO=1; then
+        fail "F-099 the demo image did not build, see $BUILD/pci_demo_build.log"
+        return
+    fi
+
+    local sym
+    sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "pci_msi_enable" {
+print $2, $3, $4; exit }')
+    if [ -z "$sym" ] || [ "$(printf '%s' "$sym" | awk '{ print $3 }')" != "FUNC" ] \
+       || [ "$(printf '%s' "$sym" | awk '{ print $2 }')" -eq 0 ]; then
+        fail "F-099 pci_msi_enable is not a published function with a body"
+        return
+    fi
+    pass "F-099 pci_msi_enable is published"
+
+    local body
+    body=$(awk '/^geos_status_t pci_msi_enable\(/,/^}/' "$ROOT/kernel/drivers/io/pci.c")
+
+    if printf '%s' "$body" | grep -q 'PCI_MSI_ADDR_BASE' \
+       && printf '%s' "$body" | grep -q 'PCI_MSI_ADDR_SHIFT'; then
+        pass "F-099 the message address is the LAPIC window with the target id in bits 19:12"
+    else
+        fail "F-099 the message address is not built from the LAPIC id"
+    fi
+
+    # a capability list is a linked list with no stated length: the walk has to be bounded
+    if printf '%s' "$body" | grep -q 'PCI_CAP_WALK_LIMIT'; then
+        pass "F-099 the capability walk is bounded"
+    else
+        fail "F-099 the capability walk can loop forever on a corrupt list"
+    fi
+
+    if printf '%s' "$body" | grep -q '0x0400U | 0x0800U'; then
+        pass "F-099 delivery mode and level are cleared before the enable bit"
+    else
+        fail "F-099 the control word is not written with the two bits cleared"
+    fi
+
+    local cap="$BUILD/ser_pci_099.txt"
+    if ! demo_run "$dir" "$cap" '^clean '; then
+        fail "F-099 the demo produced no serial output"
+        return
+    fi
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f msi)" = "0x1" ]; then
+        pass "F-099 a function accepted a vector: address, data and enable all read back"
+    else
+        fail "F-099 no function in the image accepted a vector"
+    fi
+
+    # the negative path, on a function whose class never carries an MSI capability
+    if [ "$(f nomsi)" = "0xfffffffffffffff7" ]; then
+        pass "F-099 a function without MSI answers GEO_E_NODEV"
+    else
+        fail "F-099 nomsi $(f nomsi), expected -9"
+    fi
+}
+
 unit_f070() {
     require_tools
 
@@ -9383,6 +9739,12 @@ case "${1:-all}" in
     F-085|f085) unit_f085 ;;
     F-086|f086) unit_f086 ;;
     F-087|f087) unit_f087 ;;
+    F-094|f094) unit_f094 ;;
+    F-095|f095) unit_f095 ;;
+    F-096|f096) unit_f096 ;;
+    F-097|f097) unit_f097 ;;
+    F-098|f098) unit_f098 ;;
+    F-099|f099) unit_f099 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -9390,7 +9752,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

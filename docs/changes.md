@@ -2880,3 +2880,84 @@ zombie 0x3  waited 0x0  ptable 0x0  clean 0x1`
 lines written before the first build, which is why this variant cost no build round trip. The
 one correction the demo needed was `process_create(0)`: the registry refuses a null entry, so
 the demo passes a real Ring 3 address it never uses.
+
+## F-094 to F-099: the machine's own bus
+
+Six functions that every later driver stands on: find a function, size its BARs, turn its
+memory decoding on, and point its interrupts at a vector. Nothing here touches a device's
+own registers, which is why the whole block is one file and one chain.
+
+**`pci.h`.** `pci_bar_t` is the sheet's 24 bytes and is asserted. `pci_device_t` is not the
+sheet's 96: `bar[6]` is six bars of 24, 144 bytes, so 96 was never arithmetically possible.
+The six entries are what the hardware has and what section 5.6 enumerates over, so the bars
+stayed and the device grew to 168 (164 of fields, rounded). The deviation is recorded the
+same way `thread_t` 128 to 192 was.
+
+**F-094, `pci_init`.** The sheet says it stores the base. It also maps the window, and the
+reason is in what the other five do: they read configuration space, the direct map covers
+RAM and not the MMIO hole the ECAM sits in, and the first read through the direct map took
+a `#PF` with CR2 = 0xB0000000 — the address QEMU's q35 actually puts it at. So the unit that
+owns the base owns the mapping: 256 MiB at `PCI_ECAM_VIRT = 0xFFFF900000000000`, uncached
+(`vmm_map_mmio` with the write-combining flag clear), which is the memory type the PCIe
+specification asks for and the one a cached window would silently violate. `g_pci_mcfg_base`
+therefore holds the address the CPU uses, not the physical one, and the accessors add
+nothing. A base of 0, or a window the address space already covers, leaves it closed and
+every later unit refuses.
+
+**F-095, `pci_enumerate`.** Bus 0..255, device 0..31, function 0..7, with function 0 read
+first because the multi function bit in the header decides whether the other seven exist —
+asking anyway gets 0xFFFF and reads as an empty slot on a single function device. Vendor
+0xFFFF is nothing there and 0x0000 is a broken answer; neither is recorded. The registry is
+emptied first: enumeration is a scan of the machine, not an append, and a second call
+produces the same table. The sheet's 32 entries are the limit; a machine with more loses the
+tail and the count says so.
+
+**F-096, `pci_find_class`.** Linear over what was kept, class then subclass, first match
+wins: a pair that appears twice is a machine where the choice needs a policy this function
+does not have.
+
+**F-097, `pci_bar_read`.** The probe the sheet describes, with the two details that make it
+correct rather than merely written: memory decoding is cut for the duration and the command
+register restored from the value read before it, because a BAR holding all ones is a function
+claiming 4 GiB at an address it does not own, which on a real bus is a conflict and not a
+probe. A register that reads back zero implements nothing and is refused rather than reported
+as a zero sized BAR. A 64 bit register takes the next as its high half, and the entry that
+follows is blanked so a driver walking six registers does not see one BAR twice.
+
+The span cost one correction and the correction is worth writing down: a 16 MiB BAR first
+came back as `0xFFFFFFFF01000000` because the complement was taken after widening to 64 bits.
+A 32 bit register encodes a 32 bit span, so the complement wraps in 32 bits; the 64 bit case
+complements over both halves. Both paths are now written separately rather than sharing one
+expression that is right for one width only.
+
+**F-098, `pci_enable_device`.** Memory and BusMaster together (ET-06), then a read-back: a
+set bit that did not stick is a function that will not answer, and this is the place with a
+device name in hand.
+
+**F-099, `pci_msi_enable`.** Walks the capability chain from 0x34, bounded to 48 nodes
+because the list is a linked list with no stated length and a corrupt one would loop inside
+a kernel with interrupts off. Message address is the LAPIC window with `lapic_id` in bits
+19:12, data is the vector, delivery mode and level are cleared, and the enable bit is written
+last so the function cannot deliver to a half-written target. Three read-backs — address,
+data, enable — because an MSI that looks programmed and delivers nowhere loses interrupts
+silently. No MSI capability is `GEO_E_NODEV`, which is a different answer from I/O error.
+
+**The demo (`kernel/drivers/io/pci_demo.c`, C, `PCI_DEMO`).** MCFG is not parsed yet — that
+is an ACPI unit of its own — so the demo tries the two bases the firmware uses (0xB0000000
+for q35, 0xE0000000 for the older layout) and keeps the first that names a real function,
+which is the honest way to say it. Then: enumerate, enumerate again through a counting
+callback, find the host bridge, refuse a pair that is absent, probe the display function's
+first BAR, enable it, and wire MSI on the first function that offers one — with the negative
+path asked of the host bridge, which never has one.
+
+Seventeen values, green:
+
+`base 0xffff900000000000  count 0x6  vendor0 0x8086  cb 0x6  again 0x6  find 0x1
+absent 0x1  barbad 0xffffffffffffffff  vbase 0xfd000000  vsize 0x1000000  vmmio 0x1
+enable 0x0  msi 0x1  msibus 0x0  msidev 0x2  msifunc 0x0  nomsi 0xfffffffffffffff7
+clean 0x1`
+
+**Thirty-one checks across the six units** (5, 5, 4, 6, 4, 7). `Makefile` gains `PCI_DEMO` in
+both `CFLAGS` and `ASFLAGS`, `kernel_entry.asm` the call, both before the first build, so the
+variant cost no extra build round trip. F-010, F-014 and F-019 rerun to prove the boot path
+and the eight step table still hold.
