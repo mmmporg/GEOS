@@ -9917,8 +9917,10 @@ unit_f106() {
 
     nvme_published "$dir" F-106 nvme_submit || return
 
+    # F-106's mechanics moved into nvme_submit_queue when F-109 needed the same path against
+    # the I/O queue: one body, two callers. The wrapper is what still names the admin queue.
     local body
-    body=$(awk '/^geos_status_t nvme_submit\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+    body=$(awk '/^static geos_status_t nvme_submit_queue\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
 
     if printf '%s' "$body" | grep -q 'next_cid'; then
         pass "F-106 the command id comes from the controller's counter"
@@ -9939,27 +9941,217 @@ unit_f106() {
         fail "F-106 the full queue or the doorbell is not handled"
     fi
 
+    local wrapper
+    wrapper=$(awk '/^geos_status_t nvme_submit\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$wrapper" | grep -q 'NVME_QID_ADMIN'; then
+        pass "F-106 nvme_submit is the admin queue's name for that path"
+    else
+        fail "F-106 nvme_submit no longer names the admin queue"
+    fi
+
     local cap="$BUILD/ser_nvme_106.txt"
     nvme_dump "$dir" "$cap" F-106 || return
 
     f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
 
-    if [ "$(f submit)" = "0x0" ] && [ "$(f cid)" = "0x0" ] && [ "$(f sqtail)" = "0x1" ]; then
-        pass "F-106 an Identify entry was accepted, id zero, tail moved by one"
+    # cid 0 and 1 are spent in init, on the two Create commands that build the I/O queue, so
+    # the demo's first Identify is id two. The numbering is still a counter, which is what
+    # the next check proves: the second submission takes the next number, one later.
+    if [ "$(f submit)" = "0x0" ] && [ "$(f cid)" = "0x2" ] && [ "$(f sqtail)" = "0x3" ]; then
+        pass "F-106 an Identify entry was accepted at id two, tail moved by one"
     else
         fail "F-106 submit $(f submit) cid $(f cid) sqtail $(f sqtail)"
     fi
 
-    if [ "$(f submit2)" = "0x0" ] && [ "$(f cid2)" = "0x1" ]; then
+    if [ "$(f submit2)" = "0x0" ] && [ "$(f cid2)" = "0x3" ]; then
         pass "F-106 a second submission takes the next id"
     else
-        fail "F-106 submit2 $(f submit2) cid2 $(f cid2), expected 0 and 1"
+        fail "F-106 submit2 $(f submit2) cid2 $(f cid2), expected 0 and 3"
     fi
 
     if [ "$(f subnull)" = "0xffffffffffffffff" ]; then
         pass "F-106 a null entry is refused rather than dereferenced"
     else
         fail "F-106 subnull $(f subnull), expected -1"
+    fi
+}
+
+unit_f107() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-107 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-107 nvme_poll_completion || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_poll_completion\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'NVME_QID_ADMIN' \
+       && printf '%s' "$body" | grep -q 'NVME_QID_IO'; then
+        pass "F-107 both queues are polled, admin first"
+    else
+        fail "F-107 only one queue is polled"
+    fi
+
+    local queue_body
+    queue_body=$(awk '/^static geos_status_t nvme_poll_queue\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$queue_body" | grep -q 'phase' \
+       && printf '%s' "$queue_body" | grep -q 'NVME_DOORBELL_CQ'; then
+        pass "F-107 the phase bit decides what is new, and the head doorbell follows every consume"
+    else
+        fail "F-107 the phase test or the completion doorbell is missing"
+    fi
+
+    if printf '%s' "$queue_body" | grep -q 'GEO_E_IO'; then
+        pass "F-107 a refused command is consumed and reported, not left blocking the head"
+    else
+        fail "F-107 a refused command would stay at the head for good"
+    fi
+
+    local cap="$BUILD/ser_nvme_107.txt"
+    nvme_dump "$dir" "$cap" F-107 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f poll1)" = "0x0" ] && [ "$(f pollcid)" = "0x2" ] && [ "$(f pollsq)" = "0x0" ]; then
+        pass "F-107 the first completion was consumed, id and queue as submitted"
+    else
+        fail "F-107 poll1 $(f poll1) pollcid $(f pollcid) pollsq $(f pollsq)"
+    fi
+
+    if [ "$(f poll2)" = "0x0" ] && [ "$(f identify)" = "0x1af41b36" ]; then
+        pass "F-107 the second completion waited behind the first, and Identify wrote its vendor word"
+    else
+        fail "F-107 poll2 $(f poll2) identify $(f identify)"
+    fi
+}
+
+unit_f108() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-108 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-108 nvme_irq || return
+
+    # the ring is data, not code: it is published when the symbol exists and has a size
+    local ring_sym
+    ring_sym=$(readelf -sW "$dir/geos.elf" | awk '$5 == "GLOBAL" && $8 == "g_nvme_completion_ring" { print $4; exit }')
+    if [ "$ring_sym" = "OBJECT" ]; then
+        pass "F-108 g_nvme_completion_ring is published"
+    else
+        fail "F-108 g_nvme_completion_ring is not a published object ($ring_sym)"
+    fi
+
+    local body
+    body=$(awk '/^void nvme_irq\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'ring_queue_push' \
+       && printf '%s' "$body" | grep -q 'queue_count'; then
+        pass "F-108 the handler drains into the ring, over every queue the controller has"
+    else
+        fail "F-108 the handler does not push, or walks a single queue"
+    fi
+
+    if printf '%s' "$body" | grep -q 'queue->depth'; then
+        pass "F-108 the drain is bounded by the queue depth, so the handler ends"
+    else
+        fail "F-108 the drain has no bound"
+    fi
+
+    local cap="$BUILD/ser_nvme_108.txt"
+    nvme_dump "$dir" "$cap" F-108 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f submit3)" = "0x0" ] && [ "$(f irqcid)" = "0x4" ]; then
+        pass "F-108 the handler called as the vector would call it took the completion and pushed its id"
+    else
+        fail "F-108 submit3 $(f submit3) irqcid $(f irqcid)"
+    fi
+
+    if [ "$(f irqhead)" = "0x5" ] && [ "$(f irqempty)" = "0x1" ]; then
+        pass "F-108 the head advanced past the entry, and the ring gave it back once"
+    else
+        fail "F-108 irqhead $(f irqhead) irqempty $(f irqempty)"
+    fi
+}
+
+unit_f109() {
+    require_tools
+
+    local dir=build/nvme_demo
+    if ! demo_build "$dir" NVME_DEMO=1; then
+        fail "F-109 the demo image did not build, see $BUILD/nvme_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-109 nvme_read_async || return
+
+    local body
+    body=$(awk '/^geos_status_t nvme_read_async\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$body" | grep -q 'NVME_OP_READ' \
+       && printf '%s' "$body" | grep -q 'NVME_NSID'; then
+        pass "F-109 the command is a read against namespace one"
+    else
+        fail "F-109 the opcode or the namespace is missing"
+    fi
+
+    if printf '%s' "$body" | grep -q 'pmm_alloc_frame'; then
+        pass "F-109 more than one page after the first builds a PRP list"
+    else
+        fail "F-109 a multi page read has nowhere to put its pointers"
+    fi
+
+    if printf '%s' "$body" | grep -q 'NVME_QID_IO'; then
+        pass "F-109 the read goes to the I/O queue, which is the only one that accepts it"
+    else
+        fail "F-109 the read is still aimed at the admin queue"
+    fi
+
+    local cap="$BUILD/ser_nvme_109.txt"
+    nvme_dump "$dir" "$cap" F-109 || return
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f read1)" = "0x0" ] && [ "$(f readok1)" = "0x0" ] && [ "$(f readstat)" = "0x1" ]; then
+        pass "F-109 one block read and completed, status clean"
+    else
+        fail "F-109 read1 $(f read1) readok1 $(f readok1) readstat $(f readstat)"
+    fi
+
+    if [ "$(f readzero)" = "0x1" ]; then
+        pass "F-109 the bytes dirtied before the read came back zero: the disk answered, not the buffer"
+    else
+        fail "F-109 readzero $(f readzero)"
+    fi
+
+    if [ "$(f read16)" = "0x0" ] && [ "$(f readok16)" = "0x0" ]; then
+        pass "F-109 sixteen blocks over exactly two pages complete through PRP2"
+    else
+        fail "F-109 read16 $(f read16) readok16 $(f readok16)"
+    fi
+
+    if [ "$(f read32)" = "0x0" ] && [ "$(f readok32)" = "0x0" ]; then
+        pass "F-109 thirty two blocks over four pages complete through a PRP list"
+    else
+        fail "F-109 read32 $(f read32) readok32 $(f readok32)"
+    fi
+
+    if [ "$(f readnull)" = "0xffffffffffffffff" ]; then
+        pass "F-109 a zero block count is refused"
+    else
+        fail "F-109 readnull $(f readnull)"
     fi
 }
 
@@ -10208,6 +10400,9 @@ case "${1:-all}" in
     F-104|f104) unit_f104 ;;
     F-105|f105) unit_f105 ;;
     F-106|f106) unit_f106 ;;
+    F-107|f107) unit_f107 ;;
+    F-108|f108) unit_f108 ;;
+    F-109|f109) unit_f109 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -10215,7 +10410,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

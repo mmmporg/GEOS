@@ -3051,3 +3051,53 @@ submit2 0x0  cid2 0x1  subnull 0xffffffffffffffff  clean 0x1`
 both `CFLAGS` and `ASFLAGS` and `kernel_entry.asm` the call. F-010, F-014 and F-019 rerun;
 F-019 needed the default image rebuilt, because the module's objects moved
 `g_cpu_locals` by a page and the test compares the two addresses it finds.
+
+## F-107 to F-109: the disk answers
+
+Three units, one discovery: a read is an I/O command, and the admin queue rejects it. The
+QEMU controller answered `SC 0x02 Invalid Field in Command` and nothing else, which is the
+interface saying the queue is wrong, not the command.
+
+`nvme_poll_completion` (F-107) reads whichever queue has a completion -- admin first, then
+I/O -- and is built on an unnumbered `nvme_poll_queue`: phase bit compare, entry copied out,
+head advanced, phase flipped on wrap, completion doorbell rung, and a refused command
+consumed with `GEO_E_IO` anyway, because an entry left at the head blocks the queue for good.
+`nvme_irq` (F-108) walks every queue the controller has, bounded by each depth so the handler
+still ends, and pushes ids into `g_nvme_completion_ring`; a full ring drops rather than waits.
+`nvme_read_async` (F-109) submits `NVME_OP_READ` on namespace one to the I/O queue, with PRP1
+carrying the buffer's offset inside its first page, PRP2 for the second page, and a PRP list
+frame beyond that.
+
+### the sheet gap this unit forced
+
+Section 5.6 never creates an I/O queue, and F-109 cannot work without one. The step is
+`nvme_create_io_queue`, internal and unnumbered: Create CQ (`0x05`) then Create SQ (`0x01`)
+through the admin queue, each polled, then `queue_count = 2`. It is recorded here rather than
+given an F-number without being asked.
+
+The failure that cost the most time was inside that step, and it is worth writing down: a
+Create command carries its queue's base address in **PRP1**. Left zero, the controller
+creates the queue pointing at physical address zero, completes the command successfully, and
+every later completion vanishes into nothing -- the driver polls forever with a clean queue.
+`create_cq.prp1 = io->cq_phys` and `create_sq.prp1 = io->sq_phys` is the whole fix.
+
+The I/O CQ is created without `NVME_Q_IEN`: reads are waited for by `nvme_read_async`'s own
+poll loop, and an interrupt that drained the entry into the ring first would take the status
+code with it, because the ring carries ids, not statuses. `NVME_Q_IEN` becomes right the day
+a waiter consumes that ring.
+
+`nvme_submit` keeps its F-106 contract and now names the admin queue over the shared body
+`nvme_submit_queue`. Consequence, visible in the demo: init spends cid 0 and 1 on the two
+Create commands, so the first Identify is id two. F-106's test says so explicitly.
+
+Twenty values, green:
+
+`read1 0x0  readok1 0x0  readstat 0x1  readzero 0x1  read16 0x0  readok16 0x0  read32 0x0
+readok32 0x0  readnull 0xffffffffffffffff`
+
+with `poll1 0x0  pollcid 0x2  pollsq 0x0  poll2 0x0  identify 0x1af41b36` for F-107,
+`submit3 0x0  irqcid 0x4  irqhead 0x5  irqempty 0x1` for F-108, and `subidns 0x0  idns 0x0
+nsze 0x20000  ncap 0x20000` proving the namespace before the reads.
+
+**Twenty-one checks across the three units** (5, 7, 9). F-102 to F-106 rerun green as five
+units / 30 checks, F-010, F-014 and F-019 green after the default image rebuild.

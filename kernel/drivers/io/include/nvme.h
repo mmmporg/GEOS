@@ -27,8 +27,10 @@
 
 #include <stdint.h>
 
+#include "isr.h"
 #include "kernel/port.h"
 #include "pci.h"
+#include "ring_queue.h"
 #include "status.h"
 
 /* the controller's register map, as offsets from BAR0 */
@@ -80,21 +82,50 @@
  * that and still finite. */
 #define NVME_POLL_LIMIT 0x100000U
 
-/* the opcodes this milestone uses: read, identify, and nothing else yet */
-#define NVME_OP_READ     0x02U
-#define NVME_OP_IDENTIFY 0x06U
+/* the opcodes this milestone uses: read, identify, and the two that build the I/O queue */
+#define NVME_OP_READ          0x02U
+#define NVME_OP_IDENTIFY      0x06U
+#define NVME_OP_CREATE_SQ     0x01U
+#define NVME_OP_CREATE_CQ     0x05U
+
+/* Create I/O Queue CDWs. Both take the queue id in CDW10 bits 15:0 and the size zero based
+ * in bits 31:16; CDW11 bit 0 is physically contiguous -- memory the driver allocated, so
+ * yes. The CQ adds interrupt enable in bit 1, the SQ names its completion queue in bits
+ * 31:16, which is the whole reason the two are built in that order. */
+#define NVME_Q_CDW10(qid, size) (((uint32_t)((size) - 1U) << 16) | (uint32_t)(qid))
+#define NVME_Q_PC              (1U << 0)
+#define NVME_Q_IEN             (1U << 1)
+#define NVME_Q_CQID(qid)       ((uint32_t)(qid) << 16)
 
 /* identify's CDW10: the namespace list is 0, the controller itself is 1 */
 #define NVME_IDENTIFY_CONTROLLER 0x01U
 
-/* the admin queue id, and the one window every controller's BAR is mapped at. The base is
- * fixed per driver for the same reason the ECAM window is: one controller in v1, and a
- * second one would need an allocator this milestone does not have. */
+/* one logical block, and the namespace v1 uses. A read names the namespace it reads from
+ * even when the machine has only one, because the field is not optional. */
+#define NVME_LBA_SIZE 512U
+#define NVME_NSID     1U
+
+/* the completion ring F-108 fills and F-088's future caller drains: 256 command ids, a
+ * power of two as `ring_queue_init` demands, 512 bytes of static memory */
+#define NVME_COMPLETION_RING 256U
+
+extern ring_queue_t g_nvme_completion_ring;
+
+/* the two queue ids this milestone keeps: admin, and one I/O queue. The sheet lists the
+ * controller's `queues`/`queue_count` and stops there -- nothing in section 5.6 creates an
+ * I/O queue, yet a read cannot go through the admin one (the controller answers
+ * `Invalid Field in Command`, status code 0x02, which is how this was found). Creating the
+ * pair is therefore an internal step of nvme_init, documented as a sheet gap rather than
+ * hidden in a numbered unit that does not exist. */
 #define NVME_QID_ADMIN 0U
+#define NVME_QID_IO    1U
+#define NVME_QUEUE_MAX 2U
+
 #define NVME_BAR_VIRT  0xFFFF920000000000ULL
 
-/* the one queue this milestone keeps: admin. A second would need an id per core. */
-#define NVME_QUEUE_MAX 1U
+/* section 3.5 names `VEC_NVME 0x41`, and the tree has no header for the vector table yet --
+ * the same gap `VEC_PS2` sits in. The constant is defined where its only driver uses it. */
+#define VEC_NVME 0x41U
 
 /* section 2.4: one submission entry, 64 bytes. `cdw0` packs opcode (7:0), fuse (9:8),
  * psdt (11:10) and the command id (31:16), which is why the driver sets the id by ORing
@@ -199,5 +230,23 @@ geos_status_t nvme_queue_init(nvme_queue_t *queue, uint16_t qid, uint16_t depth)
  * bell. Never waits: a full queue is `GEO_E_BUSY` and the caller retries after a
  * completion. */
 geos_status_t nvme_submit(nvme_sqe_t *sqe);
+
+/* F-107. Consumes one completion if the phase says it is new: copies the entry out,
+ * advances the head, flips the phase on wrap and rings the completion bell. `GEO_E_BUSY`
+ * when nothing is ready, `GEO_E_IO` when the status code is set -- in which case the entry
+ * is still consumed, because a refused command that stayed at the head would make the
+ * queue permanent. */
+geos_status_t nvme_poll_completion(nvme_cqe_t *out);
+
+/* F-108. The completion interrupt: drains every entry whose phase is current into
+ * `g_nvme_completion_ring`, drops when the ring is full rather than waiting, and rings the
+ * completion bell once. Bounded by the queue depth, so a controller that keeps answering
+ * cannot hold the handler. */
+void nvme_irq(interrupt_frame_t *frame);
+
+/* F-109. One read command, opcode 0x02: LBA in CDW10/CDW11, a zero based block count in
+ * CDW12, PRP1 for the first page, PRP2 for the second, or a PRP list frame beyond that.
+ * Returns through the status only; the command id is in `cdw0` after submission. */
+geos_status_t nvme_read_async(uint64_t lba, uint32_t blocks, void *buf);
 
 #endif /* GEOS_NVME_H */

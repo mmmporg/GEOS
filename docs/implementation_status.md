@@ -111,6 +111,9 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-104 | `nvme_enable` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-104` | green |
 | F-105 | `nvme_queue_init` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-105` | green |
 | F-106 | `nvme_submit` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-106` | green |
+| F-107 | `nvme_poll_completion` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-107` | green |
+| F-108 | `nvme_irq` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-108` | green |
+| F-109 | `nvme_read_async` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-109` | green |
 
 ## Working environment
 
@@ -361,7 +364,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-088 to F-093, blocked on the drivers they call (NVMe, GPU, HDA, the .gap pack loader), and F-107 and beyond, nothing written.
+Not yet verified: F-088 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader; the NVMe half of F-088 is now unblocked by F-109), and F-110 and beyond, nothing written.
 
 ## Notes on F-051
 
