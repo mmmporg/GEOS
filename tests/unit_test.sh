@@ -8577,8 +8577,12 @@ print $2, $3, $4; exit }')
 
     local body
     body=$(awk '/^void thread_exit\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+    # F-154 split the old one-liner into pick / activate / switch, so the check follows the
+    # three steps instead of one line: pick a thread, load its space, switch to it
     if printf '%s' "$body" | grep -q 'THREAD_ZOMBIE' && \
-       printf '%s' "$body" | grep -q 'scheduler_switch(scheduler_pick_next());' && \
+       printf '%s' "$body" | grep -q 'scheduler_pick_next();' && \
+       printf '%s' "$body" | grep -q 'scheduler_activate(next);' && \
+       printf '%s' "$body" | grep -q 'scheduler_switch(next);' && \
        ! printf '%s' "$body" | grep -q 'scheduler_yield();'; then
         pass "F-079 the exiting thread becomes a zombie and switches without a yield"
     else
@@ -10522,6 +10526,108 @@ unit_f072() {
     fi
 }
 
+unit_f154() {
+    require_tools
+
+    local act
+    act=$(awk '/^void scheduler_activate\(/,/^}/' "$ROOT/kernel/sched/scheduler.c")
+
+    if printf '%s' "$act" | grep -q 'vmm_switch' && printf '%s' "$act" | grep -q 'g_kernel_space'; then
+        pass "F-154 scheduler_activate loads the next thread's space and falls back to the kernel space"
+    else
+        fail "F-154 scheduler_activate does not load an address space"
+    fi
+
+    # PC-13 is the five writes of scheduler_switch; CR3 must not become the sixth, or the
+    # switch stops being atomic with respect to the stack it replaces
+    local sw
+    sw=$(awk '/^void scheduler_switch\(/,/^}/' "$ROOT/kernel/sched/scheduler.c")
+
+    if printf '%s' "$sw" | grep -q 'vmm_switch'; then
+        fail "F-154 CR3 moved into scheduler_switch, which breaks the five writes of PC-13"
+    else
+        pass "F-154 scheduler_switch is still five writes, and CR3 is not one of them"
+    fi
+
+    local sites
+    sites=$(grep -c '^[[:space:]]*scheduler_activate(' "$ROOT/kernel/sched/scheduler.c" "$ROOT/kernel/exec/thread.c" \
+        | awk -F: '{ s += $2 } END { print s + 0 }')
+
+    if [ "$sites" -eq 3 ]; then
+        pass "F-154 the three paths that leave a running thread through scheduler_switch activate the space first"
+    else
+        fail "F-154 $sites call sites of scheduler_activate, expected 3 (yield, exit, block)"
+    fi
+
+    # the descriptor must never be written below an already aligned payload: that word is
+    # the block's own next pointer, and the first version did exactly that
+    local create
+    create=$(awk '/^thread_t \*thread_create\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+
+    if printf '%s' "$create" | grep -q 'thread_align += 64U'; then
+        pass "F-154 an already aligned payload is moved a cache line up, so the heap header is never touched"
+    else
+        fail "F-154 thread_create writes the raw pointer below a payload that is already 64 byte aligned"
+    fi
+
+    local dir=build/schedact
+    if ! demo_build "$dir" SCHEDACT_DEMO=1; then
+        fail "F-154 the demo image did not build, see $BUILD/schedact_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f154.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-154 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g k1)" = "0x1" ] && [ "$(g k3)" = "0x1" ]; then
+        pass "F-154 a 16 KiB request succeeds both before and after the three descriptors, so the heap chain survives them"
+    else
+        fail "F-154 k1 $(g k1) k3 $(g k3): the heap did not survive thread_create"
+    fi
+
+    if [ "$(g distinct)" = "0x1" ] && [ "$(g maps)" = "0x1" ] && [ "$(g pa)" = "0x1" ] \
+       && [ "$(g pb)" = "0x1" ] && [ "$(g ta)" = "0x1" ] && [ "$(g tb)" = "0x1" ] && [ "$(g th)" = "0x1" ]; then
+        pass "F-154 two processes hold two different spaces and the same virtual address means something different in each"
+    else
+        fail "F-154 distinct $(g distinct) maps $(g maps) pa $(g pa) pb $(g pb) ta $(g ta) tb $(g tb) th $(g th)"
+    fi
+
+    if [ "$(g swa)" = "0x1" ] && [ "$(g swb)" = "0x1" ] && [ "$(g swa2)" = "0x1" ]; then
+        pass "F-154 CR3 carries each thread's own root three times over, without a single manual vmm_switch"
+    else
+        fail "F-154 swa $(g swa) swb $(g swb) swa2 $(g swa2)"
+    fi
+
+    if [ "$(g b_pf)" = "0x1" ] && [ "$(g b_cs)" = "0x23" ] && [ "$(g b_rip)" = "0x400000" ] \
+       && [ "$(g b_cr2)" = "0x500000" ]; then
+        pass "F-154 process B, at the same virtual address, faults on the page only A maps"
+    else
+        fail "F-154 b_pf $(g b_pf) b_cs $(g b_cs) b_rip $(g b_rip) b_cr2 $(g b_cr2)"
+    fi
+
+    if [ "$(g a_pf)" = "0x1" ] && [ "$(g a_cs)" = "0x23" ] && [ "$(g a_rip)" = "0x400010" ] \
+       && [ "$(g a_cr2)" = "0x520000" ] && [ "$(g stored)" = "0x41414141" ]; then
+        pass "F-154 process A ran its own bytes, stored beside them, and faulted where its own space says it should"
+    else
+        fail "F-154 a_pf $(g a_pf) a_cs $(g a_cs) a_rip $(g a_rip) a_cr2 $(g a_cr2) stored $(g stored)"
+    fi
+
+    if [ "$(g kroot)" = "0x1" ]; then
+        pass "F-154 idling back to the kernel thread returns to the kernel space"
+    else
+        fail "F-154 kroot $(g kroot): the kernel space was not restored"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-154 every key of the activation demo agrees"
+    else
+        fail "F-154 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -10621,6 +10727,7 @@ case "${1:-all}" in
     F-108|f108) unit_f108 ;;
     F-109|f109) unit_f109 ;;
     F-153|f153) unit_f153 ;;
+    F-154|f154) unit_f154 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -10628,7 +10735,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

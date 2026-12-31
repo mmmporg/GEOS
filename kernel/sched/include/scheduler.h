@@ -120,6 +120,16 @@ void scheduler_yield(void);
  * thread that is leaving. */
 void scheduler_switch(thread_t *next);
 
+/* F-154, added during development. Loads the address space of the thread that is about to
+ * run, so that F-068 keeps exactly the five writes PC-13 counts and no sixth. Call it
+ * immediately before scheduler_switch and nowhere else: the three sites that call this
+ * pair are the only three that hand over a CPU.
+ *
+ * A thread with no process runs on the kernel's tables, which is what the idle thread is.
+ * F-054 already returns without writing CR3 when the space asked for is the loaded one,
+ * so the call is a CR3 read on the common path. */
+void scheduler_activate(thread_t *next);
+
 /* F-069. Disabling preemption is a counter, not a flag: nesting is normal, and
  * only the decrement that reaches zero may switch. Enabling with the counter
  * already at zero is ignored rather than wrapped, since wrapping would leave the

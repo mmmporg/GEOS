@@ -124,6 +124,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-116 | `hda_stream_start` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-116` | written, awaiting the real Arch HDA |
 | F-117 | `hda_irq` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-117` | written, awaiting the real Arch HDA (no completion without a codec) |
 | F-153 † | `thread_enter_ring3` | `boot/asm/transition.asm` | `tests/unit_test.sh F-153` (8 checks) | green (added during development, not in v1.0) |
+| F-154 † | `scheduler_activate` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-154` (11 checks) | green (added during development, not in v1.0) |
 
 ## Working environment
 

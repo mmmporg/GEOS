@@ -17,7 +17,9 @@
 #include "kernel/kernel_main.h"
 #include "runqueue.h"
 #include "gdt_tss.h"
+#include "process.h"
 #include "thread.h"
+#include "vmm.h"
 
 /* section 7: owned by the scheduler, one per CPU, indexed by cpu_id_t */
 runqueue_t g_runqueues[MAX_CPUS];
@@ -161,7 +163,38 @@ void scheduler_yield(void)
 
     me->flags &= ~CPU_FLAG_NEED_RESCHED;
 
-    scheduler_switch(scheduler_pick_next());
+    thread_t *next = scheduler_pick_next();
+
+    scheduler_activate(next);
+    scheduler_switch(next);
+}
+
+/* F-154, added during development. Which address space a thread runs in, decided at the
+ * moment it is about to run.
+ *
+ * Not a seventh write inside F-068, and the reason is PC-13: the sheet counts five writes
+ * there and calls them inseparable, so the space is loaded just before the switch rather
+ * than in the middle of it. The three call sites -- scheduler_yield, thread_exit and
+ * thread_block -- are the only three places in the kernel that hand the CPU over, which is
+ * what keeps the rule checkable: a fourth one would be a scheduler bug whatever it did
+ * with CR3.
+ *
+ * A thread with no process, or a process with no space, runs on the kernel's own tables --
+ * the idle thread is exactly that case, and giving it a space of its own would be a lie
+ * about what it can touch. vmm_switch (F-054) already answers "nothing to do" when the
+ * space asked for is the one in CR3, tags included, so calling this on every switch costs
+ * a CR3 read and no write. */
+void scheduler_activate(thread_t *next)
+{
+    address_space_t *space = g_kernel_space;
+
+    if (next != 0 && next->process != 0 && next->process->space != 0) {
+        space = next->process->space;
+    }
+
+    if (space != 0) {
+        vmm_switch(space);
+    }
 }
 
 void scheduler_switch(thread_t *next)

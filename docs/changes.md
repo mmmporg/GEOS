@@ -3268,3 +3268,67 @@ F-078 was re-run after the change: 14 checks over F-078 and F-153, 0 failures.
 and none of them is the address space, so which process a thread runs in is still the caller's
 business. The demo switches to the process's space by hand before blocking. A real scheduler
 needs that unit, and the sheet does not have one.
+
+## F-154 † — the space travels with the thread
+
+The hole recorded at the end of F-153 was exact: `scheduler_switch` writes five things (PC-13)
+and CR3 is none of them, so a thread resumed in whatever space the previous one had left behind.
+F-154 † adds the missing step and nothing else:
+
+```c
+void scheduler_activate(thread_t *next) {
+    address_space_t *space = g_kernel_space;
+
+    if (next != 0 && next->process != 0 && next->process->space != 0) {
+        space = next->process->space;
+    }
+
+    vmm_switch(space);
+}
+```
+
+It sits in `scheduler.c` in front of `scheduler_switch` and is called by the three paths that
+leave a running thread: `scheduler_yield` (F-070, now picks `next` first), `thread_exit` (F-079)
+and `thread_block` (F-080). It is deliberately **not** folded into F-068: PC-13 stays five writes,
+and the switch stays atomic with respect to the stack it replaces. `vmm_switch` (F-054) already
+short-circuits when the requested space is the current one, PCID tag included, so a thread that
+never changes process costs a compare.
+
+The demo (`SCHEDACT_DEMO`, `kernel/exec/sched_activate_demo.c`) creates two processes that map
+their code at the **same** virtual address, `0x400000`. A also maps `0x500000` (holding
+`0x41414141`), a writable `0x510000`, and a stack; B maps code and stack only. B's first
+instruction is the read of `0x500000`, so if CR3 were wrong B would silently succeed. It faults
+instead: `cs 0x23`, `rip 0x400000`, `cr2 0x500000`. A runs its own bytes at the same address,
+stores `0x41414141` through user memory, and faults at `0x400010` on `0x520000`, which is where
+its own space says the page ends. The store is read back through the direct map, not through
+user memory, so the check does not depend on the thing it verifies. CR3 is compared against
+`space->root_phys` at three points, and the demo never calls `vmm_switch` by hand: from the first
+switch on, only `scheduler_activate` moves the register. Idling back to the kernel thread returns
+`g_kernel_space`.
+
+**A real bug, found by this demo and fixed.** With the temporary probes removed, `thread_create`
+started returning 0 for all three threads, and the failure moved when unrelated globals were
+added: `kmalloc(THREAD_KSTACK_SIZE)` (16 KiB) failed while 256 B allocations beside it succeeded.
+The cause was in F-078, not in the heap. `thread_create` asks for `sizeof(thread_t) + 64` and
+stores the raw block pointer in the eight bytes *below* the aligned descriptor. When the payload
+happened to be 64-byte aligned already, the alignment moved nothing, so that word was
+`payload - 8` — the heap block's own `next` field. The free list then pointed into a payload and
+the next 16 KiB request found nothing. Which build hits it depends on the arena address, which is
+why adding a global "fixed" it. The fix: when the payload is already aligned, the descriptor is
+moved one cache line up, and the raw pointer lands in the slack that the move frees. The two
+failure paths also called `kfree(thread)` on the aligned pointer instead of the raw block; both
+now free `thread_raw`. The demo keeps a 16 KiB request before and after the three descriptors
+(`k1`, `k3`) precisely so this cannot come back silently.
+
+`unit_f154` has 11 checks: the activate loads a space and falls back to the kernel one, PC-13
+still has no CR3 in it, the three call sites exist, the aligned-payload guard is present, the
+heap survives the descriptors, the two spaces are distinct, CR3 matches three times, B faults at
+the shared address, A runs and stores and faults where its own space says, the kernel space is
+restored, and the demo's aggregate flag. F-154 is green; F-068..F-072, F-153, F-154 = 39 checks,
+and F-011/074/077/078/079/080/081 = 35 checks, 0 failures. F-079's static check asserted the old
+one-line `scheduler_switch(scheduler_pick_next());`; it now follows the three steps, which is the
+same property.
+
+The hole named at the end of F-153 is closed. What is still missing for multi-process is outside
+the scheduler: `process_t` still describes a single process, and nothing yet frees a dead
+process's space.

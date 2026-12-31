@@ -89,6 +89,16 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
 
     uint64_t thread_align = GEOS_ALIGN_UP((uint64_t)(uintptr_t)thread_raw, 64U);
 
+    /* The word just below the descriptor is where the raw block is kept, and it is only
+     * free when the alignment actually moved the pointer. A payload that is already 64
+     * byte aligned would put that word at payload - 8, which is the heap block's own
+     * `next` field: the descriptor would land on its header and the free list would be
+     * overwritten with a pointer into the heap. The descriptor is therefore moved one
+     * cache line up in that case -- the slack is 64 bytes and one line is what it costs. */
+    if (thread_align == (uint64_t)(uintptr_t)thread_raw) {
+        thread_align += 64U;
+    }
+
     ((uint64_t *)(uintptr_t)thread_align)[-1] = (uint64_t)(uintptr_t)thread_raw;
 
     thread_t *thread = (thread_t *)(uintptr_t)thread_align;
@@ -98,7 +108,7 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
     uint64_t stack = (uint64_t)(uintptr_t)kmalloc(THREAD_KSTACK_SIZE);
 
     if (stack == 0) {
-        kfree(thread);
+        kfree((void *)(uintptr_t)thread_raw);
         return 0;
     }
 
@@ -110,7 +120,7 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
 
     if (fpu_raw == 0) {
         kfree((void *)(uintptr_t)stack);
-        kfree(thread);
+        kfree((void *)(uintptr_t)thread_raw);
         return 0;
     }
 
@@ -206,8 +216,12 @@ void thread_exit(void)
 
     /* not scheduler_yield: a yield puts the caller back on its queue, and the whole
      * point of exiting is not to be put back. The switch chooses the next thread
-     * directly, and this one is never named by a pick again. */
-    scheduler_switch(scheduler_pick_next());
+     * directly, and this one is never named by a pick again. F-154 first, because the
+     * thread that is leaving may own the space being left. */
+    thread_t *next = scheduler_pick_next();
+
+    scheduler_activate(next);
+    scheduler_switch(next);
 
     /* unreachable unless something on another CPU woken this thread by mistake, which
      * would be a scheduler bug rather than a thread bug: stop with a name instead of
@@ -263,7 +277,12 @@ void thread_block(wait_queue_t *queue)
     current->wait_queue = queue;
     wait_queue_push(queue, current);
 
-    scheduler_switch(scheduler_pick_next());
+    /* F-154 before the switch: the thread being resumed may belong to another process,
+     * and its first instruction may touch a page this CPU has no business translating */
+    thread_t *next = scheduler_pick_next();
+
+    scheduler_activate(next);
+    scheduler_switch(next);
 
     /* here when some thread_wake has put this one back on a runqueue and the scheduler
      * has chosen it again; the wake already cleared the fields */

@@ -143,4 +143,29 @@ demo_ring3_stub_end:
 demo_ring3_stub_len equ demo_ring3_stub_end - demo_ring3_stub_start
 %endif
 
+%ifdef SCHEDACT_DEMO
+; test scaffolding for F-154: two user programs that differ only in how far they get,
+; so that the page fault says which translation tables were loaded. A reads a page it
+; maps and one it does not; B reads the same first address, which it does not map.
+section .rodata
+align 16
+global demo_act_stub_a_start
+global demo_act_stub_a_len
+demo_act_stub_a_start:
+    mov rax, [0x500000]                     ; mapped in A: loaded, not faulted
+    mov [0x510000], rax                     ; the value proves the load happened
+    mov rax, [0x520000]                     ; not mapped: rip 0x400014 is the evidence
+    hlt
+demo_act_stub_a_end:
+demo_act_stub_a_len equ demo_act_stub_a_end - demo_act_stub_a_start
+
+global demo_act_stub_b_start
+global demo_act_stub_b_len
+demo_act_stub_b_start:
+    mov rax, [0x500000]                     ; mapped only in A: cr2 0x500000 is the evidence
+    hlt
+demo_act_stub_b_end:
+demo_act_stub_b_len equ demo_act_stub_b_end - demo_act_stub_b_start
+%endif
+
 section .note.GNU-stack noalloc noexec nowrite progbits

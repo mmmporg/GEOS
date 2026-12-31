@@ -242,6 +242,10 @@ extern demo_hda_run
 extern demo_thread_ring3_run
 %endif
 
+%ifdef SCHEDACT_DEMO
+extern demo_sched_activate_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -575,6 +579,11 @@ kernel_entry:
     ; test build only: a thread started by thread_create that runs at CPL 3 and faults
     ; there, so the frame proves which ring the trampoline reached
     call demo_thread_ring3_run
+%endif
+%ifdef SCHEDACT_DEMO
+    ; test build only: two processes on the same virtual address, so that the fault's CR2
+    ; says which translation tables the scheduler loaded
+    call demo_sched_activate_run
 %endif
 %ifdef SYSREAD_DEMO
     call demo_sysread_run
