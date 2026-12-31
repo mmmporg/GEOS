@@ -3491,3 +3491,28 @@ image needs that window to turn an unmapped destination into `GEO_E_FAULT` inste
 machine. The demo's handler therefore calls `uaccess_pf_recover` first and returns if the fault
 was a copy's. That is the same order the dispatcher uses, and it is why `cfault` is
 `0xfffffffffffffffd` and not a hang.
+## Docs added during development -- the datasheet extracts and the backend decision
+
+Three public documents were downloaded and **extracted**, not copied, into `docs/datasheets/`:
+Intel HDA 1.0a (controller registers, and the codec walk), VIRTIO v1.2 §5.7 (virtio-gpu), and
+the framebuffer path (multiboot2 tag 8 / GOP / VBE). The rule of those files is written in their
+README: a quoted line carries its section, and anything that could not be verified in the fetch
+carries `[to verify: §x]` so that the original is opened exactly where it must be and nowhere
+else.
+
+Two decisions came with them, in `docs/gpu_audio_backends.md`:
+
+- **A GPU is an op table, not a driver.** F-118 … F-123 keep their signatures and become
+  dispatchers; `gpu_backend_register` / `gpu_backend_find` (F-157 † / F-158 †) pick a backend,
+  and the last one is always the framebuffer (`fb_probe` F-159 †, `fb_present_rect` F-160 †).
+  An unrecognised GPU is therefore a working screen in software, not a failure: `gpu_submit`
+  answers `GEO_E_NODEV` instead of pretending.
+- **Audio gets a generic walk and the datasheet becomes a quirk table.** The controller half was
+  already standard; the missing half was deciding which widgets to program. F-161 † to F-164 †
+  (widget type, discovery, path select, quirk lookup) are written and unit-tested against a
+  fabricated widget tree, and every one of them stays **pending the real Arch machine**,
+  whatever its number -- the owner's rule for every audio addition.
+
+What remains the owner's to supply is deferred, on purpose, into
+`docs/owner_inputs_required.md`: the codec dump of each machine, and the register manual of the
+GPU family that matters, with the four extractables each manual must contain to be usable.
