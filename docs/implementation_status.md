@@ -115,6 +115,14 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-107 | `nvme_poll_completion` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-107` | green |
 | F-108 | `nvme_irq` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-108` | green |
 | F-109 | `nvme_read_async` | `kernel/drivers/io/nvme.c` | `tests/unit_test.sh F-109` | green |
+| F-110 | `hda_init` | `kernel/drivers/audio/hda/hda_controller.c` | `tests/unit_test.sh F-110` | written, register-verified |
+| F-111 | `hda_reset` | `kernel/drivers/audio/hda/hda_controller.c` | `tests/unit_test.sh F-111` | written, register-verified |
+| F-112 | `hda_corb_init` | `kernel/drivers/audio/hda/hda_controller.c` | `tests/unit_test.sh F-112` | written, register-verified |
+| F-113 | `hda_codec_cmd` | `kernel/drivers/audio/hda/hda_controller.c` | `tests/unit_test.sh F-113` | blocked: the emulated codec never answers |
+| F-114 | `hda_stream_config` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-114` | written, register-verified |
+| F-115 | `hda_stream_write` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-115` | written, register-verified |
+| F-116 | `hda_stream_start` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-116` | written, register-verified |
+| F-117 | `hda_irq` | `kernel/drivers/audio/hda/hda_stream.c` | `tests/unit_test.sh F-117` | blocked: no completion arrives without a codec |
 
 ## Working environment
 
@@ -365,7 +373,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-089 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader, and the Ring 3 trampoline no unit owns), and F-110 and beyond, nothing written.
+Not yet verified: F-089 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader, and the Ring 3 trampoline no unit owns), and F-118 and beyond, nothing written. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all, so neither is green.
 
 ## Notes on F-051
 

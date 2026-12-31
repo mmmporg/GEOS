@@ -19,6 +19,7 @@ INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ikernel/arch/x86_64/syscall/include \
             -Ikernel/arch/x86_64/interrupts/include \
             -Ikernel/sched/include -Ikernel/exec/include -Ikernel/mm/include -Ikernel/drivers/io/include \
+            -Ikernel/drivers/audio/hda/include -Ifastpath/include \
             -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
@@ -38,6 +39,7 @@ CFLAGS   += $(if $(SYSREAD_DEMO),-DSYSREAD_DEMO)
 CFLAGS   += $(if $(PCI_DEMO),-DPCI_DEMO)
 CFLAGS   += $(if $(PS2_DEMO),-DPS2_DEMO)
 CFLAGS   += $(if $(NVME_DEMO),-DNVME_DEMO)
+CFLAGS   += $(if $(HDA_DEMO),-DHDA_DEMO)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
@@ -142,6 +144,7 @@ ASFLAGS  += $(if $(SYSREAD_DEMO),-DSYSREAD_DEMO)
 ASFLAGS  += $(if $(PCI_DEMO),-DPCI_DEMO)
 ASFLAGS  += $(if $(PS2_DEMO),-DPS2_DEMO)
 ASFLAGS  += $(if $(NVME_DEMO),-DNVME_DEMO)
+ASFLAGS  += $(if $(HDA_DEMO),-DHDA_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

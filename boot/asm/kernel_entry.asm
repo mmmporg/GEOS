@@ -234,6 +234,10 @@ extern demo_sysread_run
 extern demo_nvme_run
 %endif
 
+%ifdef HDA_DEMO
+extern demo_hda_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -557,6 +561,11 @@ kernel_entry:
 %endif
 %ifdef NVME_DEMO
     call demo_nvme_run
+%endif
+%ifdef HDA_DEMO
+    ; test build only: the audio controller, a verb on its command ring, and one buffer
+    ; played through a codec until the completion interrupt says the list was read
+    call demo_hda_run
 %endif
 %ifdef SYSREAD_DEMO
     call demo_sysread_run

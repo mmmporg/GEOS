@@ -3166,3 +3166,46 @@ dirtied before the call, so a path that allocated and never read would not look 
 Regressions: F-047/048/049/054/075 56 checks, F-056/057/010/014 with F-102 to F-108 72, all
 green. `Makefile` gains `SYSREAD_DEMO` in both flag sets and `kernel_entry.asm` the call; the
 variant needs the disk, so it runs through `demo_run_nvme`.
+
+## F-110 to F-117: the HDA block, written, and where it stops
+
+The eight units of the audio controller exist: `hda_init`, `hda_reset`, `hda_corb_init`,
+`hda_codec_cmd`, `hda_stream_config`, `hda_stream_write`, `hda_stream_start`, `hda_irq`, in
+`kernel/drivers/audio/hda/` with `hda.h`. `fastpath/include/fastpath_audio.h` carries
+`audio_format_t`, the one type of section 2.5 F-114 takes by value, and `g_tsc_per_us` --
+section 7's variable, never defined -- is now defined in `game_tick.c` and zero.
+
+Verified against a real register file (QEMU 8.2.2, `ich9-intel-hda` + `hda-duplex`, PCI
+`8086:293e`, BAR0 `febd4000` of `4000`): GCAP `4401` (four output streams), STATESTS `1` (one
+codec), CRST falls and rises, and the 521 µs of ET-09 is spent (`reseticks` at the 10 GHz
+ceiling). A reset is shown to wipe the command ring (`wiped 0`), which is why F-112 follows
+F-111. The rings come up (`corbctl 1`, `rirbctl 2`), their addresses are 128 byte aligned, both
+pointers move, the command word is in the ring in memory (`corbmem f0000`), the stream is laid
+out (`framebytes 4`, LVI `0`, CBL `1000`), `RUN` reads back set, and every guard refuses what
+it should: a 44.1 kHz format, an odd buffer address, a null stream, a null answer pointer, a
+payload wider than a byte on a verb whose low byte is not zero, and a write under a running
+stream (`-7`).
+
+**What is not green: the codec never answers.** `hda_codec_cmd` returns `GEO_E_TIMEOUT` on
+every verb -- including a root-node `GET_PARAMETER` -- so `codec 0`, the converter is never
+found, and no buffer completion arrives (`bcics 0`, `irq1 0`). Six hypotheses were tested and
+all failed:
+
+1. register widths: `CORBCTL`/`RIRBCTL` are byte registers at `4C`/`5C` (a 32-bit write there
+   is dropped, which is what the first run proved -- this part *was* a real bug, fixed);
+2. the run bit at `1`, at `2` and at `3`, and a 0-to-1 edge with a command already waiting;
+3. the codec address: verbs sent to codecs 0, 1, 2 and 3;
+4. the immediate command window (`IC 60`, `IR 64`, `ICS 68`), which bypasses the ring: nothing;
+5. time: two seconds of waiting before and after, in case the engine answers from its own
+   timer;
+6. the audio backend: `-audiodev none` and `-audiodev wav` (which does open a voice -- it writes
+   the 44 byte WAV header), plus both controller models, `intel-hda` and `ich9-intel-hda`.
+
+`CORBRP` stays 0 across all of it, so the emulated controller does not consume its own command
+ring even with `RUN` set, its base addresses stored and bus mastering enabled (`cmdreg 107`).
+
+Consequences, stated rather than hidden: PD-03 was inverted for this block -- the driver was
+written before its test, because the emulator's behaviour had to be discovered before a test
+could assert anything. No `unit_f110..unit_f117` exists yet. The tests will be written when the
+codec path is decidable, either on hardware or on an emulator that answers, and until then the
+eight units are `written, register-verified` in the status table, not `green`.
