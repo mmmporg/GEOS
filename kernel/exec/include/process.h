@@ -83,6 +83,37 @@ process_t *process_create(uint64_t entry);
  */
 void process_exit(int32_t code);
 
+/* F-155, added during development. The one place a process is freed.
+ *
+ * F-077 used to do this by hand, which was correct for the process it was called on and
+ * wrong for everything the process still touched: it zeroed thread_count and freed the
+ * descriptor, leaving every thread of the process holding `thread->process`, a pointer to
+ * a heap block that had just gone back. F-154 made that reachable, because
+ * scheduler_activate reads `next->process->space` on every switch: the first switch to a
+ * thread whose process had exited would have read freed memory and loaded a space that
+ * was already torn down.
+ *
+ * Three refusals, in this order, and each is a caller bug rather than a state to repair:
+ *   - a null process: GEO_E_INVAL;
+ *   - a process whose state is neither EXITED nor ZOMBIE: GEO_E_BUSY, because freeing a
+ *     process under a thread that is still meant to run in it is not a teardown, it is a
+ *     use after free;
+ *   - a process whose refcount is not 1: GEO_E_BUSY. v1 creates every process with one
+ *     holder and nothing ever takes a second, so a count above one is a holder nobody
+ *     wrote down, and reaping it would free a descriptor still in use. When v2 has
+ *     holders, the last one to drop the count calls this again.
+ *
+ * What it does, in this order: detaches every thread (thread->process = 0, so the next
+ * switch to one of them loads the kernel's tables and the truth is a #PF on a page that
+ * no longer exists, not a dereference of freed memory), empties the thread list, clears
+ * the registry slot, forgets g_engine_process, and only then frees the descriptor and
+ * drops the process's reference on the space (F-047), last, because the space is reached
+ * through the descriptor.
+ *
+ * A refused call changes nothing, so a caller that gets GEO_E_BUSY still owns a process
+ * that is in the table and still reachable by pid. */
+geos_status_t process_destroy(process_t *process);
+
 /* the process the running thread belongs to, or null. F-077 needs it, so does the
  * demo; nothing else reads the registry directly */
 process_t *process_current(void);

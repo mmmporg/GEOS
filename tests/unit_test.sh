@@ -8447,11 +8447,12 @@ print $2, $3, $4; exit }')
     pass "F-077 process_exit is published"
 
     # the waiters are woken before the space is released, or they wait for a process
-    # that no longer exists
+    # that no longer exists. Since F-155 the release is inside process_destroy, which
+    # process_exit calls last, so the line to find is the delegation and not the free.
     local body wake_line space_line
     body=$(awk '/^void process_exit\(/,/^}/' "$ROOT/kernel/exec/process.c")
     wake_line=$(printf '%s\n' "$body" | grep -n 'thread_wake(blocked);' | cut -d: -f1 | head -1)
-    space_line=$(printf '%s\n' "$body" | grep -n 'vmm_destroy_space(space);' | cut -d: -f1 | head -1)
+    space_line=$(printf '%s\n' "$body" | grep -n 'process_destroy(process);' | cut -d: -f1 | head -1)
     if [ -n "$wake_line" ] && [ -n "$space_line" ] && [ "$wake_line" -lt "$space_line" ]; then
         pass "F-077 the blocked threads are woken before the space is released"
     else
@@ -10549,14 +10550,17 @@ unit_f154() {
         pass "F-154 scheduler_switch is still five writes, and CR3 is not one of them"
     fi
 
+    # F-156 added a fourth path that calls it -- the first handover, out of the boot thread
+    # -- so the count is of the three that hand over a *running* thread, which is what the
+    # rule is about. They all pass the thread they just picked, named `next`.
     local sites
-    sites=$(grep -c '^[[:space:]]*scheduler_activate(' "$ROOT/kernel/sched/scheduler.c" "$ROOT/kernel/exec/thread.c" \
+    sites=$(grep -c '^[[:space:]]*scheduler_activate(next)' "$ROOT/kernel/sched/scheduler.c" "$ROOT/kernel/exec/thread.c" \
         | awk -F: '{ s += $2 } END { print s + 0 }')
 
     if [ "$sites" -eq 3 ]; then
         pass "F-154 the three paths that leave a running thread through scheduler_switch activate the space first"
     else
-        fail "F-154 $sites call sites of scheduler_activate, expected 3 (yield, exit, block)"
+        fail "F-154 $sites call sites of scheduler_activate(next), expected 3 (yield, exit, block)"
     fi
 
     # the descriptor must never be written below an already aligned payload: that word is
@@ -10627,6 +10631,170 @@ unit_f154() {
     fi
 }
 
+
+# F-155 †: process_destroy. One place frees a process, and only when its state says it is
+# dead and nothing else holds it. Its threads are detached before the descriptor goes,
+# because scheduler_activate (F-154) reads thread->process on every switch: a freed
+# descriptor behind that pointer is a use after free that a switch would reach.
+unit_f155() {
+    require_tools
+
+    local decl
+    if grep -q 'process_destroy' "$ROOT/kernel/exec/include/process.h"; then
+        pass "F-155 process_destroy is published"
+    else
+        fail "F-155 process_destroy is not declared in process.h"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t process_destroy\(/,/^}/' "$ROOT/kernel/exec/process.c")
+
+    if printf '%s' "$body" | grep -q 'GEO_E_INVAL' && printf '%s' "$body" | grep -q 'GEO_E_BUSY' \
+       && printf '%s' "$body" | grep -q 'PROCESS_EXITED' && printf '%s' "$body" | grep -q 'refcount'; then
+        pass "F-155 a null process, a live one and one another holder pins are all refused"
+    else
+        fail "F-155 process_destroy does not carry its three refusals"
+    fi
+
+    if printf '%s' "$body" | grep -q 'process = 0'; then
+        pass "F-155 every thread of the process is detached before the descriptor is freed"
+    else
+        fail "F-155 the threads keep a pointer to a process that is about to be freed"
+    fi
+
+    local exit_body
+    exit_body=$(awk '/^void process_exit\(/,/^}/' "$ROOT/kernel/exec/process.c")
+
+    if printf '%s' "$exit_body" | grep -q 'process_destroy(process)' \
+       && ! printf '%s' "$exit_body" | grep -q 'kfree(process)'; then
+        pass "F-155 process_exit delegates the teardown instead of freeing by hand"
+    else
+        fail "F-155 process_exit still tears the process down itself"
+    fi
+
+    local dir=build/lifecycle_demo
+    if ! demo_build "$dir" LIFECYCLE_DEMO=1; then
+        fail "F-155 the demo image did not build, see $BUILD/lifecycle_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f155.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-155 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g pnull)" = "0x1" ] && [ "$(g pbusy)" = "0x1" ] && [ "$(g pkeep)" = "0x1" ]; then
+        pass "F-155 a null pointer and a process still in flight are refused, and the refused one stays registered"
+    else
+        fail "F-155 pnull $(g pnull) pbusy $(g pbusy) pkeep $(g pkeep)"
+    fi
+
+    if [ "$(g prefc)" = "0x1" ]; then
+        pass "F-155 a process with a second holder is refused rather than freed under it"
+    else
+        fail "F-155 prefc $(g prefc): a pinned process was freed anyway"
+    fi
+
+    if [ "$(g pok)" = "0x1" ] && [ "$(g pclear)" = "0x1" ]; then
+        pass "F-155 a dead, unpinned process is freed and leaves the registry"
+    else
+        fail "F-155 pok $(g pok) pclear $(g pclear)"
+    fi
+
+    if [ "$(g pdetach)" = "0x1" ]; then
+        pass "F-155 the threads that outlived it hold no pointer to it"
+    else
+        fail "F-155 pdetach $(g pdetach): a thread still points at the freed process"
+    fi
+
+    if [ "$(g pspace)" = "0x1" ]; then
+        pass "F-155 the address space goes back with the process, tag included"
+    else
+        fail "F-155 pspace $(g pspace): the space outlived the process or an asid leaked"
+    fi
+}
+
+# F-156 †: scheduler_start_first. The switch out of the boot thread, in the one place that
+# is allowed to write the five fields of PC-13, and with the consequence written down: the
+# boot stack becomes the idle thread's, so the call never returns to its caller.
+unit_f156() {
+    require_tools
+
+    if grep -q 'scheduler_start_first' "$ROOT/kernel/sched/include/scheduler.h"; then
+        pass "F-156 scheduler_start_first is published"
+    else
+        fail "F-156 scheduler_start_first is not declared in scheduler.h"
+    fi
+
+    local body
+    body=$(awk '/^GEOS_NORETURN void scheduler_start_first\(/,/^}/' "$ROOT/kernel/sched/scheduler.c")
+
+    if printf '%s' "$body" | grep -q 'scheduler_activate(first)' \
+       && printf '%s' "$body" | grep -q 'scheduler_switch(first)'; then
+        pass "F-156 the first thread gets its space and then the switch, in that order"
+    else
+        fail "F-156 scheduler_start_first does not activate and switch"
+    fi
+
+    if printf '%s' "$body" | grep -q 'idle_thread' && printf '%s' "$body" | grep -q 'preempt_disable'; then
+        pass "F-156 it refuses to start from anything but the boot thread, with preemption off"
+    else
+        fail "F-156 scheduler_start_first does not state where it may be called from"
+    fi
+
+    if printf '%s' "$body" | grep -q 'hlt'; then
+        pass "F-156 what happens when the CPU comes back is named: the idle loop, not a return"
+    else
+        fail "F-156 scheduler_start_first falls back into its caller"
+    fi
+
+    local dir=build/lifecycle_demo
+    if ! demo_build "$dir" LIFECYCLE_DEMO=1; then
+        fail "F-156 the demo image did not build, see $BUILD/lifecycle_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f156.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-156 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g fifo)" = "0x1" ] && [ "$(g sready)" = "0x1" ]; then
+        pass "F-156 the two threads are ready, on the queue in the order they were created, and the CPU is idle"
+    else
+        fail "F-156 fifo $(g fifo) sready $(g sready)"
+    fi
+
+    if [ "$(g s1)" = "0x1" ] && [ "$(g sspace)" = "0x1" ]; then
+        pass "F-156 the thread named first ran first, in its own process's space"
+    else
+        fail "F-156 s1 $(g s1) sspace $(g sspace)"
+    fi
+
+    if [ "$(g s2)" = "0x1" ] && [ "$(g z2)" = "0x3" ]; then
+        pass "F-156 a yield inside the first thread hands the CPU to the second, which exits and is a zombie"
+    else
+        fail "F-156 s2 $(g s2) z2 $(g z2)"
+    fi
+
+    if [ "$(g s1b)" = "0x1" ]; then
+        pass "F-156 the first thread comes back after the second has gone"
+    else
+        fail "F-156 s1b $(g s1b): the first thread was never resumed"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-156 the demo's own account agrees"
+    else
+        fail "F-156 clean $(g clean)"
+    fi
+
+    if grep -q 'panic' "$cap.clean"; then
+        fail "F-156 the kernel panicked instead of reaching the idle loop"
+    else
+        pass "F-156 no panic after the start: the CPU ended in the idle loop, not in the caller"
+    fi
+}
 
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
@@ -10728,6 +10896,8 @@ case "${1:-all}" in
     F-109|f109) unit_f109 ;;
     F-153|f153) unit_f153 ;;
     F-154|f154) unit_f154 ;;
+    F-155|f155) unit_f155 ;;
+    F-156|f156) unit_f156 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -10735,7 +10905,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154; unit_f155; unit_f156 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -3332,3 +3332,77 @@ same property.
 The hole named at the end of F-153 is closed. What is still missing for multi-process is outside
 the scheduler: `process_t` still describes a single process, and nothing yet frees a dead
 process's space.
+## F-155 † — a process is freed in one place, and only when it is dead
+
+F-077 freed its own process by hand, and it was right about the process and wrong about
+everything still pointing at it: it zeroed `thread_count` and gave the descriptor back to
+the heap, leaving every thread of the process holding `thread->process`. Until F-154 that
+pointer was only read by `process_current`; F-154 made it read on every switch, in
+`scheduler_activate`, which loads `next->process->space` before the handover. The first
+switch to a thread whose process had exited would have read a freed heap block and passed
+whatever it found to `vmm_switch`.
+
+`process_destroy` is now the only place a process is freed, and it refuses three things
+that are caller bugs rather than states to repair: a null pointer (`GEO_E_INVAL`), a
+process whose state is neither `EXITED` nor `ZOMBIE` (`GEO_E_BUSY` -- freeing a process
+under a thread that is still meant to run in it is not a teardown, and `PROCESS_ZOMBIE` is
+what the sheet reserves for "ended but not yet freed"), and a process whose `refcount` is
+not one (`GEO_E_BUSY` -- v1 hands out exactly one reference and nothing takes a second, so a
+count above one is a holder the kernel cannot see; when v2 has holders, the last one to drop
+the count calls this again).
+
+The order is the substance: detach every thread first (`thread->process = 0`, so a later
+switch to one of them runs it on the kernel's tables and its first user access faults on a
+page that is genuinely gone, instead of dereferencing freed memory), empty the list, clear
+the registry slot, forget `g_engine_process`, free the descriptor, and only then drop the
+process's reference on the space through F-047 -- last, because the space is reached through
+the descriptor being freed. `process_exit` now ends with one call to it and keeps nothing of
+the teardown for itself.
+
+## F-156 † — the first handover, and whose frame the idle thread owns
+
+Every `switch_to` in the kernel leaves a thread and arrives in another thread. The boot
+thread has no descriptor, so until now the only way to start scheduling was for a caller to
+lend its own frame to a thread descriptor by hand -- which is what F-068's, F-153's and
+F-154's demos all did, and what the kernel itself cannot do: a frame parked in a thread is a
+thread that can resume into code that has since returned, and the demos only got away with
+it because they resumed once, on purpose, and nothing else could name that thread.
+
+`scheduler_start_first(thread_t *first)` decides that the boot frame belongs to the idle
+thread. It asserts the three things that make the decision safe (a thread, not the idle one,
+ready, and the CPU currently on the idle thread), disables preemption, loads the thread's
+space with F-154, and then lets **F-068** do the five writes of PC-13 rather than repeating
+them: the switch stays correct in the one place it is defined. When the scheduler finds
+nothing to run, the idle thread's context -- now the boot stack -- resumes inside the
+function, which parks the CPU in a `cli; hlt` loop and never returns to its caller. That is
+what the sheet says the idle thread is for, and it costs no second stack. `GEOS_NORETURN` on
+the declaration is the promise, so no caller can write code after it that would never run.
+
+`GEOS_NORETURN` itself had to be added: section 6.2 of the sheet names the macro, `panic`
+spells the attribute out, and nothing else that could not return had one. It is now in
+`kernel/port.h`, which is where §6.2 puts it. That is a macro, not a unit, so it carries no
+number -- but it is recorded here because it was named by the sheet and absent from the code.
+
+**Nothing calls F-156 yet.** The engine process it is meant to start arrives with F-134, and
+until then the only caller is the demo. That gap is written down rather than papered over,
+in the header, in the sheet row, and here.
+
+**The demo** (`LIFECYCLE_DEMO`, `kernel/exec/lifecycle_demo.c`) runs both units in one image,
+because they are the two ends of the same question. Half A never switches: it builds a live
+process and a dead one, asks for the three refusals, then frees the dead one and reads back
+the four things that should follow (`pclear`, `pdetach` on both of its threads, `pspace` with
+the ASID count going back down, and the pinned case `prefc`). The two threads are taken off
+the runqueue first, or they would be picked by half B and run the wrong program. Half B is
+last, because it never returns: two threads of a live process, the second put back on the
+queue, the first named to `scheduler_start_first`. It runs in its own process's space (read
+out of CR3, `sspace`), yields, the second runs and exits, the first resumes and finds it a
+zombie (`z2 0x3`), prints `clean`, and exits -- after which the CPU ends in the idle loop
+instead of in the demo.
+
+`unit_f155` has 10 checks, `unit_f156` has 9, all green. Two older checks moved with them,
+both because the code legitimately changed shape: F-077's ordering check now finds the
+delegation (`process_destroy(process);`) instead of the inline `vmm_destroy_space`, which is
+the same property read one level up; and F-154's call-site count now counts
+`scheduler_activate(next)` -- the three that hand over a *running* thread -- because F-156
+added a fourth, the first handover. F-068..F-076, F-078..F-081, F-088, F-153..F-156: 85
+checks, 0 failures; F-077, F-154, F-155, F-156: 35 checks, 0 failures.

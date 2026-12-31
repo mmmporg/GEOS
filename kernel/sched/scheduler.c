@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "kernel/assert.h"
+#include "kernel/port.h"
 #include "cpu_local.h"
 #include "heap.h"
 #include "kernel/kernel_main.h"
@@ -231,6 +232,60 @@ void scheduler_switch(thread_t *next)
 
     /* reaching here means some later switch came back to this thread, and by then
      * every write above has already been redone on its behalf */
+}
+
+/* F-156, added during development. Handing the CPU over for the first, and only the
+ * first, time.
+ *
+ * Every other handover in the kernel leaves a thread and arrives somewhere that already
+ * has a context: scheduler_switch saves the caller into the thread it is leaving and
+ * restores another thread's. The boot thread has no descriptor, so until this unit
+ * existed the only way to start scheduling was for a caller to lend its own frame to a
+ * thread descriptor by hand -- which is exactly what the demos did, and exactly what the
+ * kernel must not do, because a frame parked in a thread is a thread that can resume
+ * into code that has since returned.
+ *
+ * So this call decides that the boot frame belongs to the idle thread, and lets
+ * scheduler_switch do the five writes of PC-13 rather than repeating them here: F-068
+ * stays the only place a switch is made correct. Consequences, all intended:
+ *
+ *   - the idle thread's context becomes the boot stack, so when the scheduler finds
+ *     nothing to run it resumes here and the CPU parks in the loop below -- which is what
+ *     the sheet says the idle thread is for, and it costs no second stack;
+ *   - it therefore never returns to its caller, and GEOS_NORETURN says so;
+ *   - preemption is off from the first instruction, because the five writes are only
+ *     atomic under that condition (PC-13) and the thread that starts does not inherit the
+ *     boot's counter by accident, it inherits zero and is disabled here;
+ *   - the space is loaded by F-154 before the switch, so the first instruction the first
+ *     thread fetches is already translated by its own tables.
+ *
+ * Call it once, from the boot thread, after scheduler_init and after the thread is
+ * enqueued or dequeued deliberately: a READY thread that is on no queue is not lost here
+ * because this function names it. In v1 nothing calls it yet -- the engine process the
+ * sheet starts arrives with F-134 -- and that gap is recorded rather than papered over. */
+GEOS_NORETURN void scheduler_start_first(thread_t *first)
+{
+    cpu_local_t *me = cpu_current();
+
+    GEOS_ASSERT(first != 0);
+    GEOS_ASSERT(first != (thread_t *)(uintptr_t)me->idle_thread);
+    GEOS_ASSERT(me->current == me->idle_thread);
+
+    /* a thread that is not ready is a thread something else still owns; starting it here
+     * would run it twice */
+    GEOS_ASSERT(first->state == THREAD_READY);
+
+    preempt_disable();
+
+    scheduler_activate(first);
+    scheduler_switch(first);
+
+    /* reached only when the scheduler hands the CPU back to the idle thread, whose
+     * context now holds this very frame. Nothing to run means stop, and stopping with
+     * interrupts off is the only thing an idle CPU owes the machine. */
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
 }
 
 void preempt_disable(void)

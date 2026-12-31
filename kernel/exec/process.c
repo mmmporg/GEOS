@@ -95,6 +95,69 @@ process_t *process_create(uint64_t entry)
     return 0;
 }
 
+geos_status_t process_destroy(process_t *process)
+{
+    if (process == 0) {
+        return GEO_E_INVAL;
+    }
+
+    /* a process that is still meant to run is not a process to free: this call is the
+     * teardown of something that has already ended, not an abort */
+    if (process->state != PROCESS_EXITED && process->state != PROCESS_ZOMBIE) {
+        return GEO_E_BUSY;
+    }
+
+    /* v1 hands every process exactly one reference, at creation, and nothing else takes
+     * one; a count above one is a holder the kernel cannot see, and freeing under it is
+     * the bug this whole file exists to avoid */
+    if (process->refcount != 1U) {
+        return GEO_E_BUSY;
+    }
+
+    /* detach first, and for a reason that was only visible once the scheduler loaded a
+     * space per thread: scheduler_activate reads next->process->space, so a thread left
+     * pointing at a freed descriptor would read freed memory on its next switch. Detached,
+     * it runs on the kernel's tables, and a thread that then touches its own pages faults
+     * on a page that is gone -- which is the truth about it */
+    thread_t *thread = process->threads;
+
+    while (thread != 0) {
+        thread_t *next = thread->process_next;
+
+        thread->process = 0;
+        thread->process_next = 0;
+        thread = next;
+    }
+
+    process->threads = 0;
+    process->thread_count = 0U;
+
+    for (uint32_t i = 0; i < MAX_PROCESSES; i++) {
+        if (g_process_table[i] == process) {
+            g_process_table[i] = 0;
+            __atomic_fetch_sub(&g_process_count, 1U, __ATOMIC_RELEASE);
+            break;
+        }
+    }
+
+    if (g_engine_process == process) {
+        g_engine_process = 0;
+    }
+
+    /* the space is read out before the descriptor goes, because it is reached through it */
+    address_space_t *space = process->space;
+
+    process->space = 0;
+
+    kfree(process);
+
+    /* last: the destroy drops this process's reference, and only tears the tables down
+     * when no other holder is left (F-047) */
+    vmm_destroy_space(space);
+
+    return GEO_OK;
+}
+
 void process_exit(int32_t code)
 {
     process_t *process = process_current();
@@ -127,28 +190,9 @@ void process_exit(int32_t code)
         thread_wake(blocked);
     }
 
-    for (uint32_t i = 0; i < MAX_PROCESSES; i++) {
-        if (g_process_table[i] == process) {
-            g_process_table[i] = 0;
-            __atomic_fetch_sub(&g_process_count, 1U, __ATOMIC_RELEASE);
-            break;
-        }
-    }
-
-    if (g_engine_process == process) {
-        g_engine_process = 0;
-    }
-
-    address_space_t *space = process->space;
-
-    process->space = 0;
-    process->threads = 0;
-    process->thread_count = 0U;
-
-    kfree(process);
-
-    /* last, because the space outlives the descriptor it was reachable through: the
-     * destroy drops this process's reference and only tears the tables down when no
-     * other holder is left */
-    vmm_destroy_space(space);
+    /* F-155 owns the teardown now: the state above says EXITED, which is its first
+     * precondition. A refusal would mean a second holder, and then this process stays in
+     * the table as a zombie for that holder to free -- not a leak this function can fix
+     * without knowing who the holder is. */
+    (void)process_destroy(process);
 }

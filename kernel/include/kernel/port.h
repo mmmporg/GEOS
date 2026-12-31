@@ -29,4 +29,10 @@
 /* one bit, at a position a person reads as a position rather than as a shift */
 #define GEOS_BIT(n) (1ULL << (n))
 
+/* Sheet section 6.2 names this macro and the code never had it: `panic` spells the
+ * attribute out, and everything else that could not return did without. It exists now
+ * because F-156 needs to promise, in a header, that its call does not come back -- a
+ * caller that assumed otherwise would write code after it that can never run. */
+#define GEOS_NORETURN __attribute__((noreturn))
+
 #endif /* GEOS_KERNEL_PORT_H */

@@ -23,6 +23,10 @@
 #include "status.h"
 #include "types.h"
 
+/* GEOS_NORETURN, for F-156's declaration: the header states that the call does not
+ * return, and a caller that ignores it would be a caller with dead code after it */
+#include "kernel/port.h"
+
 /* the frozen save area of switch_to: the six callee-saved registers, then the
  * stack pointer, then the return address. 64 bytes, 16 byte aligned so it can
  * sit in a cache line pair without straddling a page. */
@@ -129,6 +133,23 @@ void scheduler_switch(thread_t *next);
  * F-054 already returns without writing CR3 when the space asked for is the loaded one,
  * so the call is a CR3 read on the common path. */
 void scheduler_activate(thread_t *next);
+
+/* F-156, added during development. The first handover of the machine, out of the boot
+ * thread and into a thread that has a descriptor.
+ *
+ * Every other switch leaves a thread and arrives in one; the boot thread is neither, so
+ * its frame is given to the idle thread's context and the idle thread becomes the boot
+ * stack's owner. That is why the call does not return: when the scheduler finds nothing
+ * to run it resumes inside this function and parks the CPU in a halt loop, which is the
+ * idle behaviour the sheet asks for and costs no second stack.
+ *
+ * Called once, from the boot thread, after scheduler_init, with a READY thread that is
+ * not the idle thread. Preemption is disabled before the switch, because PC-13's five
+ * writes are only atomic under that condition. The space is loaded by F-154 on the way
+ * in, so the thread's first fetch is already translated by its own tables.
+ *
+ * Nothing in v1 calls it yet: the engine process it starts arrives with F-134. */
+GEOS_NORETURN void scheduler_start_first(thread_t *first);
 
 /* F-069. Disabling preemption is a counter, not a flag: nesting is normal, and
  * only the decrement that reaches zero may switch. Enabling with the counter

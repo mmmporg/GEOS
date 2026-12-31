@@ -585,6 +585,11 @@ kernel_entry:
     ; says which translation tables the scheduler loaded
     call demo_sched_activate_run
 %endif
+%ifdef LIFECYCLE_DEMO
+extern demo_lifecycle_run
+    ; test build only: a process freed and a scheduler started from the boot thread
+    call demo_lifecycle_run
+%endif
 %ifdef SYSREAD_DEMO
     call demo_sysread_run
 %endif
