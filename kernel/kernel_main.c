@@ -36,6 +36,10 @@ uint32_t kernel_boot_stopped_at = KERNEL_BOOT_STEP_COUNT;
 const char *kernel_boot_stopped_name;
 geos_status_t kernel_boot_stopped_status;
 
+/* sheet section 7, written by F-084's dispatch and read by F-093's clock; here because
+ * the sheet puts it here, next to the trace ring it also puts here */
+uint64_t g_stat_syscalls;
+
 typedef geos_status_t (*boot_step_fn_t)(void);
 
 typedef struct {

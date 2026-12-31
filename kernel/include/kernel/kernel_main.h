@@ -35,6 +35,16 @@ extern uint32_t kernel_boot_stopped_at;
 extern const char *kernel_boot_stopped_name;
 extern geos_status_t kernel_boot_stopped_status;
 
+/* Sheet section 7's counters, of which this file owns the first one because that is
+ * where the sheet puts it: how many calls have crossed the gate since boot. F-093 reads
+ * it and F-084's dispatch is its only writer -- one relaxed atomic add per call, no lock,
+ * because a counter a game loop reads is a counter that must never cost more than itself.
+ *
+ * The other two the sheet names, g_stat_irqs and g_stat_preemptions, are not here yet:
+ * nothing but a demo would write them, and a counter with no reader and no writer is a
+ * number that lies by looking maintained. Each arrives with the unit that owns it. */
+extern uint64_t g_stat_syscalls;
+
 /* The end of the line: nothing here returns.
  *
  * cli first, because a panic that gets interrupted is a panic that may never

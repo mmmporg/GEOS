@@ -118,6 +118,23 @@ geos_status_t elf_read_abi_note(const elf64_header_t *header, uint32_t *out_vers
 #define USER_STACK_SIZE 1048576ULL
 #define USER_STACK_TOP 0x00007FFFFFF00000ULL
 
+/* F-091, added during development as three constants and no structure: the stacks of the
+ * workers a process creates after its first thread. The first one starts where the
+ * process's own stack ends -- immediately below it, so that the two do not share a page --
+ * and every later one is placed further down by the cursor the caller keeps.
+ *
+ * The guard page is the same decision F-075 made and for the same reason: a stack that
+ * runs off its end has to hit nothing rather than the next worker's stack, because a fault
+ * with a readable page under it is a corrupted thread and not a crash.
+ *
+ * The floor is what stops the cursor from walking into the image or the null page: a
+ * worker stack is refused before it is mapped once it would cross it. One mebibyte is
+ * arbitrary and is meant to be: nothing in v1 maps below 1 MiB in a user space, so below
+ * it is where "no stack" begins. */
+#define USER_THREAD_STACK_BASE (USER_STACK_TOP - USER_STACK_SIZE)
+#define USER_STACK_GUARD 4096ULL
+#define USER_THREAD_STACK_FLOOR 0x100000ULL
+
 /* F-075.
  *
  * Maps an executable into `space`: every PT_LOAD becomes its own frames, the file bytes

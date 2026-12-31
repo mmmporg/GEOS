@@ -10796,6 +10796,265 @@ unit_f156() {
     fi
 }
 
+# F-091: sys_thread_create. A worker in the space of the process that calls, with a stack
+# the kernel has to build because the caller only names a size. This is the first unit
+# whose refusal set is wider than its success path, and every refusal is a number the
+# sheet's argument structure makes possible: a zero entry, an entry in the kernel half, a
+# size that is not whole pages, a size past the sheet's one mebibyte, a priority past the
+# bitmap, an affinity for a CPU that is not this one, and a name that is not a string.
+#
+# The stack is the part worth watching. It is carved out of the user half below the
+# process's first stack, one guard page below each worker, and the cursor that walks it
+# down lives in process_t's declared slack -- so a second worker gets a stack that is
+# provably not the first one's, and the fault at the end proves the stack it was given is
+# mapped: the user program stores to it before it reads the address that is not there.
+unit_f091() {
+    require_tools
+
+    if grep -q 'sys_thread_create' "$ROOT/kernel/arch/x86_64/syscall/include/syscall_gateway.h"; then
+        pass "F-091 sys_thread_create is published"
+    else
+        fail "F-091 sys_thread_create is not declared in syscall_gateway.h"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t sys_thread_create\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    if printf '%s' "$body" | grep -q 'uaccess_copy_from'; then
+        pass "F-091 the arguments are copied out of the caller's memory once, not read in place"
+    else
+        fail "F-091 sys_thread_create reads the user structure where it lies"
+    fi
+
+    if printf '%s' "$body" | grep -q 'thread_create('; then
+        pass "F-091 the thread itself is F-078's, not a second copy of it"
+    else
+        fail "F-091 sys_thread_create does not build the thread through thread_create"
+    fi
+
+    if printf '%s' "$body" | grep -q 'USER_THREAD_STACK_BASE' \
+       && printf '%s' "$body" | grep -q 'USER_STACK_GUARD'; then
+        pass "F-091 the worker stack comes from a named range, guard page included"
+    else
+        fail "F-091 sys_thread_create places the stack at an address of its own invention"
+    fi
+
+    if printf '%s' "$body" | grep -q 'GEO_E_INVAL' && printf '%s' "$body" | grep -q 'GEO_E_NOMEM'; then
+        pass "F-091 the two answers the sheet gives -- refused and out of memory -- are both carried"
+    else
+        fail "F-091 sys_thread_create does not distinguish a refusal from a shortage"
+    fi
+
+    local dir=build/sysunit_demo
+    if ! demo_build "$dir" SYSUNIT_DEMO=1; then
+        fail "F-091 the demo image did not build, see $BUILD/sysunit_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f091.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-091 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g isr)" = "0x1" ] && [ "$(g cmap)" = "0x0" ] && [ "$(g amap)" = "0x0" ]; then
+        pass "F-091 the fault vector is claimed, the user program and the argument page are mapped"
+    else
+        fail "F-091 isr $(g isr) cmap $(g cmap) amap $(g amap)"
+    fi
+
+    # nine refusals, one per field the structure lets a caller get wrong
+    local bad=0
+    local key
+    for key in rnul re0 rkern rsz0 rszu rszb rpri rcpu rname; do
+        if [ "$(g "$key")" != "0xffffffffffffffff" ]; then
+            bad=$((bad + 1))
+        fi
+    done
+
+    if [ "$bad" = "0" ]; then
+        pass "F-091 a null structure, a kernel entry, a bad size, a bad priority, another CPU and a non string name are all GEO_E_INVAL"
+    else
+        fail "F-091 $bad refusal(s) answered something other than GEO_E_INVAL: rnul $(g rnul) re0 $(g re0) rkern $(g rkern) rsz0 $(g rsz0) rszu $(g rszu) rszb $(g rszb) rpri $(g rpri) rcpu $(g rcpu) rname $(g rname)"
+    fi
+
+    if [ "$(g ok1)" = "0x0" ] && [ "$(g tid1)" != "0x0" ]; then
+        pass "F-091 a well formed call returns an id, which is the thread's tid"
+    else
+        fail "F-091 ok1 $(g ok1) tid1 $(g tid1)"
+    fi
+
+    if [ "$(g run1)" = "0x7fffffe00000" ]; then
+        pass "F-091 the worker's stack top is the first slot of the worker range, guard page below it"
+    else
+        fail "F-091 run1 $(g run1), not USER_STACK_TOP - USER_STACK_SIZE"
+    fi
+
+    if [ "$(g ok2)" = "0x0" ] && [ "$(g d12)" = "0x101000" ]; then
+        pass "F-091 a second worker gets its own stack, one guard page below the first, never the same bytes"
+    else
+        fail "F-091 ok2 $(g ok2) d12 $(g d12): the stack cursor did not walk down"
+    fi
+
+    if [ "$(g tid2)" != "$(g tid1)" ] && [ "$(g nth)" = "0x3" ]; then
+        pass "F-091 the two workers are two threads, on the process's list beside the one it started with"
+    else
+        fail "F-091 tid2 $(g tid2) tid1 $(g tid1) nth $(g nth)"
+    fi
+
+    if [ "$(g pf)" = "0x1" ] && [ "$(g cs)" = "0x23" ] && [ "$(g rip)" = "0x400009" ]; then
+        pass "F-091 the worker ran at Ring 3, nine bytes past the entry it asked for -- past its store -- and faulted as user code"
+    else
+        fail "F-091 pf $(g pf) cs $(g cs) rip $(g rip)"
+    fi
+
+    # the page fault is the proof that the stack works: the program stores to RSP-8 first,
+    # and only a stack that is really mapped lets it reach the read that has nothing behind it
+    if [ "$(g cr2)" = "0x700000" ]; then
+        pass "F-091 the fault is the read at the unmapped address, so the store to the new stack happened first"
+    else
+        fail "F-091 cr2 $(g cr2): the worker faulted before it reached the address that is not mapped, so its stack refused it"
+    fi
+
+    if [ "$(g zomp)" = "0x3" ]; then
+        pass "F-091 the worker that faulted ended as a zombie through thread_exit"
+    else
+        fail "F-091 zomp $(g zomp)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-091 every key of the thread creation demo agrees"
+    else
+        fail "F-091 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
+# F-093: sys_clock. The one call a game loop makes every frame, so its cost is the reason
+# it is a call at all: five numbers, one copy, no allocation and no lock.
+#
+# What each field is filled from is the whole argument of the unit. `frame_index` is
+# g_ticks (F-066 is the only writer). `dt_tsc` is the distance between this call and the
+# last one, in TSC ticks -- not microseconds, because the calibration that would make that
+# conversion exists in no unit of the sheet and g_tsc_per_us is still zero. `gpu_wait_tsc`
+# is zero for now: F-121 is what measures it, and a number invented here would be worse
+# than a number that says nothing. `syscalls` is the gate's own count, which is why this
+# unit moved the counter into syscall_dispatch -- the handler cannot know how many calls
+# it is the last of.
+unit_f093() {
+    require_tools
+
+    if grep -q 'sys_clock' "$ROOT/kernel/arch/x86_64/syscall/include/syscall_gateway.h"; then
+        pass "F-093 sys_clock is published"
+    else
+        fail "F-093 sys_clock is not declared in syscall_gateway.h"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t sys_clock\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    if printf '%s' "$body" | grep -q 'uaccess_copy_to'; then
+        pass "F-093 the structure goes back to the caller through the one copy that checks the range"
+    else
+        fail "F-093 sys_clock writes the user structure directly"
+    fi
+
+    local field=0
+    local name
+    for name in frame_index dt_tsc gpu_wait_tsc syscalls pad; do
+        if printf '%s' "$body" | grep -q "$name"; then
+            field=$((field + 1))
+        fi
+    done
+
+    if [ "$field" = "5" ]; then
+        pass "F-093 all five fields of geos_frame_stats_t are filled, none left to a zeroed block"
+    else
+        fail "F-093 $field of the five fields are written"
+    fi
+
+    if printf '%s' "$body" | grep -q 'g_ticks' && printf '%s' "$body" | grep -q 'read_tsc'; then
+        pass "F-093 the frame index is the tick and the frame time is the TSC, each from its only owner"
+    else
+        fail "F-093 sys_clock invents a clock of its own"
+    fi
+
+    if awk '/^geos_status_t syscall_dispatch\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c" \
+         | grep -q 'g_stat_syscalls'; then
+        pass "F-093 the gate counts the calls it dispatches, so the handler can report how many came before it"
+    else
+        fail "F-093 syscall_dispatch does not count, and section 7's counter has no writer"
+    fi
+
+    local dir=build/sysunit_demo
+    if ! demo_build "$dir" SYSUNIT_DEMO=1; then
+        fail "F-093 the demo image did not build, see $BUILD/sysunit_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f093.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-093 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g cok)" = "0x0" ]; then
+        pass "F-093 the call succeeds into a user page the process owns"
+    else
+        fail "F-093 cok $(g cok)"
+    fi
+
+    # the tick is the frame index; two ticks of slack tolerate a timer interrupt landing
+    # between the handler's read and the demo's own, and nothing more
+    local fidx ticks delta
+    fidx=$(( $(g fidx) ))
+    ticks=$(( $(g ticks) ))
+    delta=$((ticks - fidx))
+
+    if [ "$delta" -ge "0" ] && [ "$delta" -le "2" ]; then
+        pass "F-093 the frame index is the tick counter, off by $delta at most"
+    else
+        fail "F-093 fidx $fidx ticks $ticks: the frame index is not g_ticks"
+    fi
+
+    if [ "$(( $(g dt2) ))" -gt "0" ]; then
+        pass "F-093 the second call reports the TSC distance from the first, which only a real clock can make positive"
+    else
+        fail "F-093 dt2 $(g dt2)"
+    fi
+
+    if [ "$(g cgpu)" = "0x0" ]; then
+        pass "F-093 the GPU wait is reported as zero rather than as a number nothing measured yet"
+    else
+        fail "F-093 cgpu $(g cgpu)"
+    fi
+
+    local sc1 sc2
+    sc1=$(( $(g sc1) ))
+    sc2=$(( $(g sc2) ))
+
+    if [ "$sc1" -ge "1" ] && [ "$sc2" -gt "$sc1" ]; then
+        pass "F-093 the syscall count comes from the gate and grows between the two calls"
+    else
+        fail "F-093 sc1 $sc1 sc2 $sc2"
+    fi
+
+    if [ "$(g cpad)" = "0x0" ]; then
+        pass "F-093 the padding is written as zero, not left to whatever the block held"
+    else
+        fail "F-093 cpad $(g cpad)"
+    fi
+
+    if [ "$(g cnul)" = "0xffffffffffffffff" ] && [ "$(g cfault)" = "0xfffffffffffffffd" ]; then
+        pass "F-093 a null destination is refused and a page the process does not own is GEO_E_FAULT"
+    else
+        fail "F-093 cnul $(g cnul) cfault $(g cfault)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-093 every key of the clock demo agrees"
+    else
+        fail "F-093 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -10878,6 +11137,8 @@ case "${1:-all}" in
     F-086|f086) unit_f086 ;;
     F-087|f087) unit_f087 ;;
     F-088|f088) unit_f088 ;;
+    F-091|f091) unit_f091 ;;
+    F-093|f093) unit_f093 ;;
     F-094|f094) unit_f094 ;;
     F-095|f095) unit_f095 ;;
     F-096|f096) unit_f096 ;;
@@ -10905,7 +11166,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154; unit_f155; unit_f156 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154; unit_f155; unit_f156 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

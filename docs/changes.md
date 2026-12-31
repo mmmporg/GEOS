@@ -3406,3 +3406,88 @@ the same property read one level up; and F-154's call-site count now counts
 `scheduler_activate(next)` -- the three that hand over a *running* thread -- because F-156
 added a fourth, the first handover. F-068..F-076, F-078..F-081, F-088, F-153..F-156: 85
 checks, 0 failures; F-077, F-154, F-155, F-156: 35 checks, 0 failures.
+## F-091 — a worker thread, and the stack the kernel has to build for it
+
+The sheet's line for this call is one sentence: `thread_create` in the space of the calling
+process. Everything the unit actually is comes out of the argument structure, and the first
+thing it says is that the caller names a **size**, not a stack. That is the whole unit: a
+process cannot place a stack for its own worker, because it does not know which pages of its
+space are free, and the kernel does. So `sys_thread_create` copies the request out of user
+memory once, refuses it eight ways, and then builds the thing: frames, mappings, guard page,
+thread.
+
+**The eight refusals, and why each one is a number rather than an opinion.** A null pointer,
+because there is nothing to read. An entry of zero or one in the kernel half, because a worker
+runs at CPL 3 and a kernel address would make a thread nobody can start -- and F-153's
+trampoline would iretq into the kernel half from Ring 3, which is a fault at the first
+instruction. A size of zero or not a whole number of pages. A size past `USER_STACK_SIZE`, the
+sheet's one mebibyte, which is the budget of a stack and not a suggestion. A priority past the
+bitmap. An affinity naming a CPU that is not this one: v1 runs one CPU, and answering `GEO_OK`
+for a thread that will run elsewhere would be a lie the scheduler pays for later. And a name
+that is not a NUL-terminated string of at most sixteen bytes.
+
+**A thread that belongs to no process is refused too**, with `GEO_E_INVAL`, and that refusal is
+not in the list above because it is not about the arguments: the handler reaches the space
+through `cpu_current()->current->process`, and the boot thread has none. A worker cannot be
+created in the space of a process nobody named.
+
+**The stack.** Below the process's own stack, one guard page under each worker, and the
+address of the next free slot kept in `process->reserved[0]` -- declared slack in `process_t`
+that the sheet's 64 bytes already paid for, which is exactly what slack is for. Three
+constants were added to `elf_loader.h` beside `USER_STACK_TOP`, because that header is where
+the stack's addresses live: `USER_THREAD_STACK_BASE` (`USER_STACK_TOP - USER_STACK_SIZE`),
+`USER_STACK_GUARD` (one page), and `USER_THREAD_STACK_FLOOR` (1 MiB, where "no stack" begins).
+The cursor moves only after `thread_create` returns a thread, so a call that failed leaves the
+next one the slot it would have had. Pages mapped before a later failure stay mapped -- the
+same bargain F-075 makes for the image, and the space collects them when the process dies.
+
+**A gap, named rather than papered over.** The name in the argument structure is validated and
+then dropped, because sheet section 2.3 gives `thread_t` no field to keep it in. Refusing a
+name outright would break the ABI the sheet hands the engine; silently accepting one is what
+F-088 refused to do with flags. So it is accepted, checked, and not stored, and a thread is
+identified by its tid until the sheet gives `thread_t` a name.
+
+## F-093 — the frame clock, and one counter that had to move into the gate
+
+Five numbers and one copy, and the interesting part is where each number comes from.
+`frame_index` is `g_ticks` (F-066 is its only writer). `dt_tsc` is the distance from the
+previous `SYS_CLOCK`, in TSC ticks -- **not** microseconds: the calibration that converts one
+to the other is a unit of no version of the sheet, `g_tsc_per_us` is still zero, and a
+conversion here would divide by zero or invent a frequency. The first call reports zero because
+there is no previous call. `gpu_wait_tsc` is zero and says so rather than being made up: F-121
+is what measures it. `pad` is written as zero, because the copy that follows hands the caller
+every byte of the block.
+
+`syscalls` is the one field the handler could not fill by itself, and that is the change this
+unit made outside its own function: section 7 puts `g_stat_syscalls` in `kernel_main.c`, it did
+not exist, and no handler can know how many calls it is the last of. So the counter was defined
+where the sheet puts it and **F-084's dispatch now increments it** with one relaxed atomic add
+on every call that reaches a handler -- refused calls are not counted, because the gate answers
+those before it counts anything. The two other counters section 7 names, `g_stat_irqs` and
+`g_stat_preemptions`, are still absent on purpose: nothing but a demo would write them, and a
+counter with no reader looks maintained without being it.
+
+The distance is kept in a static of `syscall_gateway.c` and that is a decision worth writing
+down: one CPU, no preemption inside a handler, so two calls cannot interleave, and a per-CPU
+variable would be the same word with a multiplication in front of it. The day handlers stop
+being serialised, it moves into `cpu_local_t`.
+
+## The demo: one image, two units, and a fault that proves a store
+
+`SYSUNIT_DEMO` (`kernel/arch/x86_64/syscall/sys_unit_demo.c`) runs both units in one image, in
+the shape F-088 established: a real space, a real user page, a real dispatch through the table.
+
+The interesting half is the worker, and it stands on 26 bytes of user code written out as bytes
+because there is no assembler here: store `0x5A` at `RSP-8`, then load from `0x700000`, an
+address the process never mapped. The second instruction faults, and the fault is what proves
+the first one ran on the stack the kernel built -- a stack that was not mapped would fault on
+the store, at the entry, with CR2 inside the stack range instead of at `0x700000`. The RIP in
+the frame is therefore nine bytes past the entry, not at it, and the test says so. The frame's
+CS is `0x23`: Ring 3, and nothing in this kernel had a choice about it.
+
+Claiming vector 14 for that demo had one consequence worth recording: it replaces the
+dispatcher that offers a page fault to F-056's recovery window, and the F-093 half of the same
+image needs that window to turn an unmapped destination into `GEO_E_FAULT` instead of a parked
+machine. The demo's handler therefore calls `uaccess_pf_recover` first and returns if the fault
+was a copy's. That is the same order the dispatcher uses, and it is why `cfault` is
+`0xfffffffffffffffd` and not a hang.

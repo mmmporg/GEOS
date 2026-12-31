@@ -593,6 +593,12 @@ extern demo_lifecycle_run
 %ifdef SYSREAD_DEMO
     call demo_sysread_run
 %endif
+%ifdef SYSUNIT_DEMO
+extern demo_sys_unit_run
+    ; test build only: a worker created by the gate, on the stack the kernel built for it,
+    ; and the frame clock that reports how many calls the gate has seen
+    call demo_sys_unit_run
+%endif
     mov rdi, rbx
     call kernel_main
 

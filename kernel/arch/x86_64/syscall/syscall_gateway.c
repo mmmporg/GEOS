@@ -11,9 +11,12 @@
 
 #include "cpu.h"
 #include "cpu_local.h"
+#include "elf_loader.h"
 #include "gdt_tss.h"
+#include "kernel/kernel_main.h"
 #include "nvme.h"
 #include "pmm.h"
+#include "process.h"
 #include "scheduler.h"
 #include "syscall_abi.h"
 #include "thread.h"
@@ -100,6 +103,11 @@ geos_status_t syscall_dispatch(syscall_frame_t *frame, uint64_t *out)
          * a call that failed */
         return GEO_E_NOSYS;
     }
+
+    /* F-093's counter: the gate is the only place that sees every call, and a relaxed add
+     * costs one instruction and no lock -- the number is read by a sys_clock that is
+     * itself a call, so it may lag by one and nothing depends on it not lagging */
+    (void)__atomic_add_fetch(&g_stat_syscalls, 1ULL, __ATOMIC_RELAXED);
 
     return handler(frame, out);
 }
@@ -321,6 +329,172 @@ geos_status_t sys_read_async(syscall_frame_t *frame, uint64_t *out)
     }
 
     *out = (uint64_t)(uint32_t)id;
+
+    return GEO_OK;
+}
+
+/* F-091.
+ *
+ * The worker: the caller names the entry and the size of the stack it wants, and every
+ * other decision is the kernel's. The refusals are checked before a single frame is
+ * allocated, so a bad call costs nothing but the copy it had to make to read the request.
+ *
+ * The stack is mapped page by page and zeroed through the direct map, exactly as F-075
+ * does for the process's own stack: a stack that came back with whatever the frame held
+ * would make a program that reads an uninitialised local read someone else's memory. */
+geos_status_t sys_thread_create(syscall_frame_t *frame, uint64_t *out)
+{
+    if (frame == 0 || out == 0) {
+        return GEO_E_INVAL;
+    }
+
+    if (frame->arg0 == 0) {
+        return GEO_E_INVAL;
+    }
+
+    geos_thread_args_t args;
+
+    geos_status_t status = uaccess_copy_from(&args, (const void *)(uintptr_t)frame->arg0,
+                                             sizeof(args));
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    /* the calling thread is what ties the call to a space: a worker in the space of the
+     * calling process needs the calling process, and a thread that belongs to none has
+     * no space to put anything in */
+    thread_t *caller = (thread_t *)(uintptr_t)cpu_current()->current;
+
+    if (caller == 0 || caller->process == 0) {
+        return GEO_E_INVAL;
+    }
+
+    process_t *process = caller->process;
+
+    if (args.entry == 0 || args.entry > USER_ADDR_MAX) {
+        return GEO_E_INVAL;
+    }
+
+    if (args.stack_size == 0 || ((uint64_t)args.stack_size % PAGE_SIZE) != 0) {
+        return GEO_E_INVAL;
+    }
+
+    if ((uint64_t)args.stack_size > USER_STACK_SIZE) {
+        return GEO_E_INVAL;
+    }
+
+    if (args.priority >= MAX_PRIORITIES) {
+        return GEO_E_INVAL;
+    }
+
+    if (args.cpu_affinity != (uint8_t)cpu_current()->cpu_index) {
+        return GEO_E_INVAL;
+    }
+
+    /* a name is a string or it is a mistake; sixteen bytes with no zero in them is not one */
+    uint8_t terminated = 0U;
+
+    for (uint64_t i = 0; i < sizeof(args.name); i++) {
+        if (args.name[i] == 0U) {
+            terminated = 1U;
+            break;
+        }
+    }
+
+    if (terminated == 0U) {
+        return GEO_E_INVAL;
+    }
+
+    /* the cursor: zero until the first worker, then the top of the last stack minus its
+     * guard page -- one guard per stack, not one for all of them */
+    uint64_t top = process->reserved[0];
+
+    if (top == 0U) {
+        top = USER_THREAD_STACK_BASE;
+    }
+
+    uint64_t size = (uint64_t)args.stack_size;
+
+    if (top < USER_THREAD_STACK_FLOOR + size + USER_STACK_GUARD) {
+        return GEO_E_NOMEM;
+    }
+
+    uint64_t pages = size / PAGE_SIZE;
+
+    for (uint64_t p = 0; p < pages; p++) {
+        phys_addr_t frame_phys = pmm_alloc_frame();
+
+        if (frame_phys == 0) {
+            return GEO_E_NOMEM;
+        }
+
+        volatile uint8_t *bytes = (volatile uint8_t *)(uintptr_t)(DIRECT_MAP_BASE + frame_phys);
+
+        for (uint64_t b = 0; b < PAGE_SIZE; b++) {
+            bytes[b] = 0U;
+        }
+
+        status = vmm_map(process->space, top - size + p * PAGE_SIZE, frame_phys,
+                         (page_flags_t)(VMM_USER | VMM_READ | VMM_WRITE));
+
+        if (status != GEO_OK) {
+            return status;
+        }
+    }
+
+    thread_t *worker = thread_create(process, args.entry, top, args.priority);
+
+    if (worker == 0) {
+        return GEO_E_NOMEM;
+    }
+
+    /* only now: a call that failed above leaves the slot it would have used for the next */
+    process->reserved[0] = top - size - USER_STACK_GUARD;
+
+    *out = (uint64_t)worker->tid;
+
+    return GEO_OK;
+}
+
+/* the previous SYS_CLOCK reading, in TSC ticks. One CPU and no preemption inside a
+ * handler, so two calls cannot interleave; the day that stops being true this moves into
+ * cpu_local_t and not before */
+static uint64_t g_clock_last_tsc;
+
+/* F-093. */
+geos_status_t sys_clock(syscall_frame_t *frame, uint64_t *out)
+{
+    if (frame == 0 || out == 0) {
+        return GEO_E_INVAL;
+    }
+
+    if (frame->arg0 == 0) {
+        return GEO_E_INVAL;
+    }
+
+    uint64_t now = read_tsc();
+    uint64_t last = g_clock_last_tsc;
+
+    g_clock_last_tsc = now;
+
+    geos_frame_stats_t stats;
+
+    stats.frame_index = g_ticks;
+    stats.dt_tsc = last == 0U ? 0U : now - last;
+    stats.gpu_wait_tsc = 0U;
+    stats.syscalls = (uint32_t)g_stat_syscalls;
+    stats.pad = 0U;
+
+    geos_status_t status = uaccess_copy_to((void *)(uintptr_t)frame->arg0, &stats,
+                                           sizeof(stats));
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    /* nothing to return beyond the structure that has just been copied */
+    *out = 0U;
 
     return GEO_OK;
 }

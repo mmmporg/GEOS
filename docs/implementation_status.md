@@ -99,6 +99,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-086 | `sys_yield` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-086` | green |
 | F-087 | `sys_exit` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-087` | green |
 | F-088 | `sys_read_async` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-088` | green |
+| F-091 | `sys_thread_create` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-091` (15 checks) | green |
+| F-093 | `sys_clock` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-093` (13 checks) | green |
 | F-094 | `pci_init` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-094` | green |
 | F-095 | `pci_enumerate` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-095` | green |
 | F-096 | `pci_find_class` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-096` | green |
@@ -377,7 +379,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-089 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader, and the Ring 3 trampoline no unit owns), and F-118 and beyond, nothing written. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet.
+Not yet verified: F-089, F-090 and F-092, blocked on the drivers they call (the GPU submit path, the HDA stream, and the .gap pack loader), and F-118 and beyond, nothing written. F-091 and F-093 are green and were done before their neighbours for that reason: a worker thread and the frame clock call no device at all. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet.
 
 ## Notes on F-051
 

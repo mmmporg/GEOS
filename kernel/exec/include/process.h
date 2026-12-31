@@ -48,6 +48,11 @@ typedef struct __attribute__((aligned(8))) process {
     uint32_t lock;               /* 36  one byte owned at a time by a CPU */
     uint64_t entry;              /* 40  where the first thread will start */
     uint64_t reserved[2];        /* 48  the sheet's 64 bytes, declared not implied */
+    /* reserved[0] is no longer slack. F-091 carves the stacks of the workers a process
+     * creates out of the user half below its first stack, and the place to keep where the
+     * next one starts is here: one address per process, in the gap the sheet already paid
+     * for. Zero means "no worker yet", which is why nothing has to initialise it beyond
+     * the zeroing process_create already does. reserved[1] stays slack. */
 } process_t;
 
 _Static_assert(sizeof(process_t) == 64, "process_t is 40 bytes of fields, the sheet's 64");
