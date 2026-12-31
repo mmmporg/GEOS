@@ -10097,8 +10097,10 @@ unit_f109() {
 
     nvme_published "$dir" F-109 nvme_read_async || return
 
+    # the read's body is nvme_read_impl now: F-109 is the wrapper that answers with the cid,
+    # and the mechanics live one function below it
     local body
-    body=$(awk '/^geos_status_t nvme_read_async\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+    body=$(awk '/^static geos_status_t nvme_read_impl\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
 
     if printf '%s' "$body" | grep -q 'NVME_OP_READ' \
        && printf '%s' "$body" | grep -q 'NVME_NSID'; then
@@ -10119,15 +10121,41 @@ unit_f109() {
         fail "F-109 the read is still aimed at the admin queue"
     fi
 
+    # the wrapper is where the id becomes the answer, and it is what a caller reads
+    local wrapper
+    wrapper=$(awk '/^geos_status_t nvme_read_async\(/,/^}/' "$ROOT/kernel/drivers/io/nvme.c")
+
+    if printf '%s' "$wrapper" | grep -q 'return (geos_status_t)cid;'; then
+        pass "F-109 the sheet's answer is the cid, and the refusal stays negative"
+    else
+        fail "F-109 the wrapper does not answer with the id"
+    fi
+
     local cap="$BUILD/ser_nvme_109.txt"
     nvme_dump "$dir" "$cap" F-109 || return
 
     f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
 
-    if [ "$(f read1)" = "0x0" ] && [ "$(f readok1)" = "0x0" ] && [ "$(f readstat)" = "0x1" ]; then
+    # read1 carries the id the sheet says this returns, not a status: init spent cid 0 and 1
+    # on the two Create commands and the demo spent 2 to 4 before the first read, so the ids
+    # are checked as a run of three rather than by value, and readstat is the completion's
+    # phase bit with a clean code
+    local r1 r16 r32
+    r1=$(f read1)
+    r16=$(f read16)
+    r32=$(f read32)
+
+    if [ "$(f readok1)" = "0x0" ] && [ "$(f readstat)" = "0x1" ] \
+       && [ -n "$r1" ] && [ -n "$r16" ] && [ -n "$r32" ]; then
         pass "F-109 one block read and completed, status clean"
     else
-        fail "F-109 read1 $(f read1) readok1 $(f readok1) readstat $(f readstat)"
+        fail "F-109 read1 ${r1:-nothing} readok1 $(f readok1) readstat $(f readstat)"
+    fi
+
+    if [ $((r16)) -eq $((r1 + 1)) ] && [ $((r32)) -eq $((r16 + 1)) ]; then
+        pass "F-109 the three reads took consecutive ids, so the answer is a counter and not a flag"
+    else
+        fail "F-109 ids ${r1:-nothing} ${r16:-nothing} ${r32:-nothing} are not consecutive"
     fi
 
     if [ "$(f readzero)" = "0x1" ]; then
@@ -10136,16 +10164,16 @@ unit_f109() {
         fail "F-109 readzero $(f readzero)"
     fi
 
-    if [ "$(f read16)" = "0x0" ] && [ "$(f readok16)" = "0x0" ]; then
+    if [ "$(f readok16)" = "0x0" ]; then
         pass "F-109 sixteen blocks over exactly two pages complete through PRP2"
     else
-        fail "F-109 read16 $(f read16) readok16 $(f readok16)"
+        fail "F-109 read16 ${r16:-nothing} readok16 $(f readok16)"
     fi
 
-    if [ "$(f read32)" = "0x0" ] && [ "$(f readok32)" = "0x0" ]; then
+    if [ "$(f readok32)" = "0x0" ]; then
         pass "F-109 thirty two blocks over four pages complete through a PRP list"
     else
-        fail "F-109 read32 $(f read32) readok32 $(f readok32)"
+        fail "F-109 read32 ${r32:-nothing} readok32 $(f readok32)"
     fi
 
     if [ "$(f readnull)" = "0xffffffffffffffff" ]; then
@@ -10155,6 +10183,104 @@ unit_f109() {
     fi
 }
 
+unit_f088() {
+    require_tools
+
+    local dir=build/sysread_demo
+    if ! demo_build "$dir" SYSREAD_DEMO=1; then
+        fail "F-088 the demo image did not build, see $BUILD/sysread_demo_build.log"
+        return
+    fi
+
+    nvme_published "$dir" F-088 sys_read_async || return
+
+    # the argument structure is section 2.6's, and the ABI header has to carry it at the
+    # width the sheet gives, or the kernel and the program disagree about where a field is
+    if grep -q 'geos_read_async_args_t must be 32 bytes' "$ROOT/abi/syscall_abi.h" \
+       && grep -q 'dst_handle' "$ROOT/abi/syscall_abi.h"; then
+        pass "F-088 the argument is the sheet's 32 byte structure, with a handle and not an address"
+    else
+        fail "F-088 abi/syscall_abi.h does not carry the argument at its width"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t sys_read_async\(/,/^}/' "$ROOT/kernel/arch/x86_64/syscall/syscall_gateway.c")
+
+    if printf '%s' "$body" | grep -q 'uaccess_copy_from' \
+       && printf '%s' "$body" | grep -q 'nvme_read_async'; then
+        pass "F-088 the structure is copied once and the command is handed to the driver"
+    else
+        fail "F-088 the copy or the submission is missing"
+    fi
+
+    if printf '%s' "$body" | grep -q 'GEO_E_INVAL' \
+       && printf '%s' "$body" | grep -q 'NVME_LBA_SIZE'; then
+        pass "F-088 the argument refusals are decided before the driver is touched"
+    else
+        fail "F-088 a malformed request would reach the driver"
+    fi
+
+    local cap="$BUILD/ser_f088.txt"
+    demo_run_nvme "$dir" "$cap" '^clean ' || { fail "F-088 the demo produced no serial output"; return; }
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f found)" = "0x1" ] && [ "$(f init)" = "0x0" ] && [ "$(f reg)" = "0x0" ]; then
+        pass "F-088 the disk is up and the number is claimed"
+    else
+        fail "F-088 found $(f found) init $(f init) reg $(f reg)"
+    fi
+
+    if [ "$(f bufreg)" = "0x0" ] && [ "$(f bufdup)" = "0xfffffffffffffff9" ]; then
+        pass "F-088 the pinned buffer is claimed once and a second claim is refused"
+    else
+        fail "F-088 bufreg $(f bufreg) bufdup $(f bufdup)"
+    fi
+
+    if [ "$(f space)" = "0x1" ] && [ "$(f map)" = "0x0" ] && [ "$(f switched)" = "0x1" ]; then
+        pass "F-088 the argument page is mapped in a process space and that space is loaded"
+    else
+        fail "F-088 space $(f space) map $(f map) switched $(f switched)"
+    fi
+
+    # the answer is the id, and the completion that comes back carries that same id: the
+    # pair is the only proof that the number means something outside the driver
+    local id ccid
+    id=$(f id)
+    ccid=$(f ccid)
+
+    if [ "$(f ok)" = "0x0" ] && [ -n "$id" ] && [ "$id" = "$ccid" ]; then
+        pass "F-088 the call answered with the command id, and the completion carried it back"
+    else
+        fail "F-088 ok $(f ok) id ${id:-nothing} ccid ${ccid:-nothing}"
+    fi
+
+    if [ "$(f cok)" = "0x0" ] && [ "$(f czero)" = "0x1" ]; then
+        pass "F-088 the bytes dirtied before the call came back zero: the disk wrote into the buffer"
+    else
+        fail "F-088 cok $(f cok) czero $(f czero)"
+    fi
+
+    if [ "$(f anull)" = "0xffffffffffffffff" ] && [ "$(f azero)" = "0xffffffffffffffff" ] \
+       && [ "$(f ablk)" = "0xffffffffffffffff" ] && [ "$(f aflag)" = "0xffffffffffffffff" ] \
+       && [ "$(f ahandle)" = "0xffffffffffffffff" ]; then
+        pass "F-088 the five argument refusals are all GEO_E_INVAL"
+    else
+        fail "F-088 anull $(f anull) azero $(f azero) ablk $(f ablk) aflag $(f aflag) ahandle $(f ahandle)"
+    fi
+
+    if [ "$(f abusy)" = "0xfffffffffffffff7" ]; then
+        pass "F-088 a slot nothing registered is GEO_E_NODEV, not an argument error"
+    else
+        fail "F-088 abusy $(f abusy)"
+    fi
+
+    if [ "$(f afault)" = "0xfffffffffffffffd" ]; then
+        pass "F-088 an unreadable structure is GEO_E_FAULT, decided by uaccess and not by a panic"
+    else
+        fail "F-088 afault $(f afault)"
+    fi
+}
 unit_f070() {
     require_tools
 
@@ -10387,6 +10513,7 @@ case "${1:-all}" in
     F-085|f085) unit_f085 ;;
     F-086|f086) unit_f086 ;;
     F-087|f087) unit_f087 ;;
+    F-088|f088) unit_f088 ;;
     F-094|f094) unit_f094 ;;
     F-095|f095) unit_f095 ;;
     F-096|f096) unit_f096 ;;
@@ -10410,7 +10537,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

@@ -98,6 +98,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-085 | `sys_null` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-085` | green |
 | F-086 | `sys_yield` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-086` | green |
 | F-087 | `sys_exit` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-087` | green |
+| F-088 | `sys_read_async` | `kernel/arch/x86_64/syscall/syscall_gateway.c` | `tests/unit_test.sh F-088` | green |
 | F-094 | `pci_init` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-094` | green |
 | F-095 | `pci_enumerate` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-095` | green |
 | F-096 | `pci_find_class` | `kernel/drivers/io/pci.c` | `tests/unit_test.sh F-096` | green |
@@ -364,7 +365,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-088 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader; the NVMe half of F-088 is now unblocked by F-109), and F-110 and beyond, nothing written.
+Not yet verified: F-089 to F-093, blocked on the drivers they call (GPU, HDA, the .gap pack loader, and the Ring 3 trampoline no unit owns), and F-110 and beyond, nothing written.
 
 ## Notes on F-051
 

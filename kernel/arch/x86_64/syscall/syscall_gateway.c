@@ -12,8 +12,13 @@
 #include "cpu.h"
 #include "cpu_local.h"
 #include "gdt_tss.h"
+#include "nvme.h"
+#include "pmm.h"
 #include "scheduler.h"
+#include "syscall_abi.h"
 #include "thread.h"
+#include "uaccess.h"
+#include "vmm.h"
 
 /* F-010's entry, the one LSTAR points at */
 extern void syscall_entry_asm(void);
@@ -153,4 +158,169 @@ __attribute__((noreturn)) geos_status_t sys_exit(syscall_frame_t *frame, uint64_
     for (;;) {
         __asm__ volatile ("cli; hlt");
     }
+}
+
+/* ---- F-088: the disk, from Ring 3 ----
+ *
+ * The sheet's argument structure names `dst_handle` and says why: "lecture dans un buffer
+ * déjà enregistré, jamais d'adresse brute". The controller writes physically, so a user
+ * address would need a translation on the device's behalf that this kernel does not do --
+ * the destination has to be a kernel buffer whose physical address is known and which
+ * nobody moves.
+ *
+ * Sheet gap: nothing in section 5 registers such a buffer. F-088 presupposes the registry
+ * and no unit owns it, so the smallest one that works lives here, four slots of 64 KiB,
+ * allocated contiguous the first time a slot is used. It is unnumbered until the sheet
+ * says otherwise, and the syscall that hands these buffers to the engine -- the one that
+ * maps a slot into a user space -- is the unit that will retire the laziness and register
+ * them at startup.
+ *
+ * Contiguous is not an optimisation here: a read of more than two pages needs a PRP list
+ * of page aligned entries, and a run of frames the allocator returned in order is what
+ * makes that list a multiplication instead of a walk. */
+
+/* the two widths are the header's, because the demo has to know them too */
+#define GEOS_READ_BUFFER_FRAMES (GEOS_READ_BUFFER_SIZE / 4096U)
+
+typedef struct read_buffer {
+    phys_addr_t phys;
+    volatile uint8_t *virt;
+    uint32_t size;
+} read_buffer_t;
+
+static read_buffer_t g_read_buffers[GEOS_READ_BUFFER_SLOTS];
+
+/* the registry's one entry point. `size` is in bytes and has to be a whole number of
+ * blocks, because what lands in it is a disk read. A slot is claimed once: claiming it
+ * again is GEO_E_BUSY rather than a silent second buffer nobody holds the address of. */
+geos_status_t sys_read_buffer_register(uint32_t slot, uint32_t size)
+{
+    if (slot >= GEOS_READ_BUFFER_SLOTS || size == 0U || size > GEOS_READ_BUFFER_SIZE) {
+        return GEO_E_INVAL;
+    }
+
+    if ((size % NVME_LBA_SIZE) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (g_read_buffers[slot].phys != 0) {
+        return GEO_E_BUSY;
+    }
+
+    uint32_t frames = (uint32_t)(((uint64_t)size + 4095ULL) / 4096ULL);
+
+    phys_addr_t phys = pmm_alloc_contiguous(frames);
+    if (phys == 0) {
+        return GEO_E_NOMEM;
+    }
+
+    /* zeroed before it is handed to anything: the controller writes over it, but a read
+     * that completed without writing would be indistinguishable from a buffer that was
+     * never filled */
+    volatile uint8_t *virt = (volatile uint8_t *)(uintptr_t)(DIRECT_MAP_BASE + phys);
+
+    for (uint64_t i = 0; i < (uint64_t)frames * 4096ULL; ++i) {
+        virt[i] = 0U;
+    }
+
+    g_read_buffers[slot].phys = phys;
+    g_read_buffers[slot].virt = virt;
+    g_read_buffers[slot].size = size;
+
+    return GEO_OK;
+}
+
+/* where a slot landed, for the caller that has to read what the disk wrote. Published
+ * because a buffer nobody can find is a buffer nobody can use, and because the demo needs
+ * to dirty the bytes before the read for the zero check to mean anything. */
+geos_status_t sys_read_buffer_address(uint32_t slot, void **out_addr, uint32_t *out_size)
+{
+    if (slot >= GEOS_READ_BUFFER_SLOTS || out_addr == 0 || out_size == 0) {
+        return GEO_E_INVAL;
+    }
+
+    if (g_read_buffers[slot].phys == 0) {
+        return GEO_E_NODEV;
+    }
+
+    *out_addr = (void *)(uintptr_t)g_read_buffers[slot].virt;
+    *out_size = g_read_buffers[slot].size;
+
+    return GEO_OK;
+}
+
+/* F-088.
+ *
+ * The argument structure is copied once with uaccess_copy_from and read from the copy
+ * afterwards: the user's version is not re-read for any field, so a program that rewrites
+ * its own structure mid-call cannot turn a validated request into a different one between
+ * two checks.
+ *
+ * The refusals come before the driver is touched, and they are the ones the sheet lists
+ * plus the two a read has on its own: an offset or length that is not a whole number of
+ * blocks, and a slot no buffer was registered in. `flags` and `reserved` are zero for v1 --
+ * a flag this kernel does not implement is a refusal, not a field ignored quietly, because
+ * a caller that set one believes it did something.
+ *
+ * The answer is the command id F-109 issued, which is the only name the completion will
+ * have: it is what a later poll matches on. */
+geos_status_t sys_read_async(syscall_frame_t *frame, uint64_t *out)
+{
+    if (frame == 0 || out == 0) {
+        return GEO_E_INVAL;
+    }
+
+    if (frame->arg0 == 0) {
+        return GEO_E_INVAL;
+    }
+
+    geos_read_async_args_t args;
+
+    geos_status_t status = uaccess_copy_from(&args, (const void *)(uintptr_t)frame->arg0,
+                                             sizeof(args));
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    if (args.length == 0U || args.flags != 0U || args.reserved != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if ((args.offset % NVME_LBA_SIZE) != 0U || (args.length % NVME_LBA_SIZE) != 0U) {
+        return GEO_E_INVAL;
+    }
+
+    if (args.dst_handle >= GEOS_READ_BUFFER_SLOTS) {
+        return GEO_E_INVAL;
+    }
+
+    read_buffer_t *buffer = &g_read_buffers[args.dst_handle];
+
+    if (buffer->phys == 0) {
+        /* the sheet lists INVAL and BUSY for this call; a slot that was never registered is
+         * NODEV, the same answer the driver gives a machine with no disk */
+        return GEO_E_NODEV;
+    }
+
+    if ((uint64_t)args.length > (uint64_t)buffer->size) {
+        return GEO_E_INVAL;
+    }
+
+    if (args.offset + (uint64_t)args.length < args.offset) {
+        return GEO_E_INVAL;
+    }
+
+    geos_status_t id = nvme_read_async(args.offset / NVME_LBA_SIZE,
+                                       args.length / NVME_LBA_SIZE,
+                                       (void *)(uintptr_t)buffer->virt);
+
+    /* negative is a refusal, zero and up is an id -- the same sign rule the driver states,
+     * because cid zero and GEO_OK are one word */
+    if (id < 0) {
+        return id;
+    }
+
+    *out = (uint64_t)(uint32_t)id;
+
+    return GEO_OK;
 }

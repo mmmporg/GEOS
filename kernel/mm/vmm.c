@@ -227,10 +227,21 @@ _Static_assert(__builtin_offsetof(address_space_t, refcount) == 12, "refcount at
 _Static_assert(__builtin_offsetof(address_space_t, vma_list) == 16, "vma list at 16");
 _Static_assert(__builtin_offsetof(address_space_t, lock) == 24, "lock at 24");
 
-/* The two slots every space inherits from the kernel. They are copied as whole
- * entries: the tables below them are the kernel's, shared by every space, and are
- * never freed with a space. */
-static const uint16_t k_shared_slots[2] = { VMM_PML4_DIRECT, VMM_PML4_KERNEL };
+/* The kernel half, inherited whole. Originally two slots -- the direct map and the
+ * image -- and that was wrong for a reason F-088 found: a driver's MMIO window is
+ * mapped in a slot of its own (NVME_BAR_VIRT, and one for each device after it), so a
+ * process space that inherited only two slots could reach the kernel stack and the
+ * direct map but not a doorbell. The first read issued from a user space faulted on
+ * the bell rather than on anything to do with the read.
+ *
+ * So every entry from VMM_PML4_DIRECT up is copied, as whole entries: the tables below
+ * them are the kernel's, one set shared by every space, and never freed with a space.
+ * The leaves stay supervisor only, so a process reaches none of it -- what the copy
+ * buys is that the kernel reaches all of it whichever space is loaded.
+ *
+ * This is the invariant a macrokernel wants: the kernel half is the same in every
+ * space, and a mapping added to it later appears everywhere without a second copy. */
+static const uint16_t k_shared_first = VMM_PML4_DIRECT;
 
 /* ---- F-048, the tag allocator ---------------------------------------------- */
 
@@ -407,8 +418,8 @@ address_space_t *vmm_new_space(void)
 
     uint64_t *kernel = phys_to_virt(g_vmm.pml4_phys);
 
-    for (uint32_t i = 0; i < 2U; i++) {
-        table[k_shared_slots[i]] = kernel[k_shared_slots[i]];
+    for (uint32_t i = k_shared_first; i < PML4E_COUNT; i++) {
+        table[i] = kernel[i];
     }
 
     /* the descriptor frame, separately from the table: a space whose table is

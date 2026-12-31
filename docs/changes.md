@@ -3101,3 +3101,68 @@ nsze 0x20000  ncap 0x20000` proving the namespace before the reads.
 
 **Twenty-one checks across the three units** (5, 7, 9). F-102 to F-106 rerun green as five
 units / 30 checks, F-010, F-014 and F-019 green after the default image rebuild.
+
+## F-088: a read started from a user structure
+
+The first syscall that owns a device. `sys_read_async` copies its argument out of user
+memory once, validates it against the buffer table, and hands the command to the driver
+that already knows how to issue it.
+
+`abi/syscall_abi.h` exists from this unit: section 2.6 names it and seven structures, and
+F-088 is the first that needs one. All seven are written now, at the widths the sheet gives,
+with a static assertion each -- a structure that grew a byte because a field was added
+without its pad moves the next syscall's arguments by eight. Two widths needed the pad the
+sheet implies but does not spell out: `geos_read_async_args_t` reaches 24 bytes with its five
+fields and is 32, and `geos_audio_submit_args_t` reaches 9 and is 24.
+
+The answer F-109 gives had to change to make this unit possible. Sheet 5.6 says the read
+"retourne le `cid`", and it now does: a negative return is a refusal, zero and up is the id.
+The mechanical body moved to `nvme_read_impl`, which reports the id through an out
+parameter; `nvme_read_async` is the wrapper the sheet names. Cid zero and `GEO_OK` are the
+same word, which is why the syscall compares the sign. The three ids are checked as a run in
+the tests rather than by value, because init spends 0 and 1 on the two Create commands.
+
+### the registry the sheet presupposes
+
+`dst_handle` names "un buffer déjà enregistré" and no unit in section 5 registers one. The
+smallest registry that works lives in the gateway: four slots of 64 KiB, contiguous, zeroed
+and allocated when a slot is first claimed, published as `sys_read_buffer_register` and
+`sys_read_buffer_address`. Contiguous is not a preference -- a read of more than two pages
+needs a PRP list of page aligned entries, and a run the allocator returned in order is what
+turns that list into a multiplication. The laziness retires the day the unit that maps a
+slot into a user space exists.
+
+### the fault that was worth the whole unit
+
+The demo maps its argument page in a process space and switches, because the copy the
+handler makes has to be a copy the kernel could only reach through uaccess. The first run
+faulted on `0xFFFF920000001008` -- the I/O submission doorbell, not anything to do with the
+read.
+
+`vmm_new_space` inherited two PML4 slots from the kernel: the direct map and the image. A
+driver's BAR window is mapped in a slot of its own, so a process space could reach the
+kernel's memory and not its own hardware. Every driver would have hit this the moment Ring 3
+ran, and F-091 and every unit after it would have been debugged against a read that failed on
+a doorbell.
+
+The fix is the invariant a macrokernel wants and should have had from the start: the whole
+kernel half, entries 256 to 511, is copied whole, so the tables below it are one shared set
+and a mapping added later appears in every space without a second copy. The leaves stay
+supervisor only -- a process reaches none of it, and what the copy buys is that the kernel
+reaches all of it whichever space is loaded. F-047, F-048, F-049, F-054 and F-075 rerun green
+unchanged, so nothing depended on there being exactly two slots.
+
+Twenty values, green:
+
+`found 0x1  init 0x0  reg 0x0  bufreg 0x0  bufdup 0xfffffffffffffff9  addr 0x0  bufsize 0x4000
+space 0x1  map 0x0  switched 0x1  ok 0x0  id 0x2  cok 0x0  ccid 0x2  czero 0x1  anull -1
+azero -1  ablk -1  aflag -1  ahandle -1  abusy -9  afault -3  table 0x1  clean 0x1`
+
+`id` and `ccid` are equal because they are the same number seen from both ends: the call's
+answer and the completion's command id. `czero` is the buffer's first two bytes after being
+dirtied before the call, so a path that allocated and never read would not look the same.
+
+**Twelve checks for F-088**, and F-109's run was rewritten for the id and now counts eleven.
+Regressions: F-047/048/049/054/075 56 checks, F-056/057/010/014 with F-102 to F-108 72, all
+green. `Makefile` gains `SYSREAD_DEMO` in both flag sets and `kernel_entry.asm` the call; the
+variant needs the disk, so it runs through `demo_run_nvme`.

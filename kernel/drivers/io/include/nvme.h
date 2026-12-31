@@ -246,7 +246,12 @@ void nvme_irq(interrupt_frame_t *frame);
 
 /* F-109. One read command, opcode 0x02: LBA in CDW10/CDW11, a zero based block count in
  * CDW12, PRP1 for the first page, PRP2 for the second, or a PRP list frame beyond that.
- * Returns through the status only; the command id is in `cdw0` after submission. */
+ *
+ * The sheet says this returns the cid, and it does: a negative answer is a refusal, and a
+ * value from zero up is the id the command was given. Cid zero and GEO_OK are the same
+ * word, so a caller compares the sign -- the syscall that consumes this does exactly that.
+ * The id is what names the completion later, which is why it and not the status is the
+ * answer. */
 geos_status_t nvme_read_async(uint64_t lba, uint32_t blocks, void *buf);
 
 #endif /* GEOS_NVME_H */

@@ -226,6 +226,10 @@ extern demo_pci_run
 %ifdef PS2_DEMO
 extern demo_ps2_run
 %endif
+%ifdef SYSREAD_DEMO
+extern demo_sysread_run
+%endif
+
 %ifdef NVME_DEMO
 extern demo_nvme_run
 %endif
@@ -553,6 +557,9 @@ kernel_entry:
 %endif
 %ifdef NVME_DEMO
     call demo_nvme_run
+%endif
+%ifdef SYSREAD_DEMO
+    call demo_sysread_run
 %endif
     mov rdi, rbx
     call kernel_main

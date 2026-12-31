@@ -187,8 +187,12 @@ geos_status_t nvme_enable(uint32_t qdepth)
 }
 
 /* the submission path, against a named queue. F-106 is this with the admin queue fixed, and
- * F-109 is this with the I/O one: one body, two callers, no duplicated full check. */
-static geos_status_t nvme_submit_queue(nvme_queue_t *queue, nvme_sqe_t *sqe)
+ * F-109 is this with the I/O one: one body, two callers, no duplicated full check.
+ *
+ * `out_cid` is how the id a submission was given leaves the driver: the sheet gives F-109 a
+ * cid as its answer and no other field carries it, so the path that stamps the id is the
+ * path that reports it. Nullable, because F-106 has no use for it. */
+static geos_status_t nvme_submit_queue(nvme_queue_t *queue, nvme_sqe_t *sqe, uint16_t *out_cid)
 {
     if (queue->sq == 0) {
         return GEO_E_NODEV;
@@ -220,6 +224,10 @@ static geos_status_t nvme_submit_queue(nvme_queue_t *queue, nvme_sqe_t *sqe)
 
     g_nvme->next_cid = (uint16_t)(cid + 1U);
 
+    if (out_cid != 0) {
+        *out_cid = cid;
+    }
+
     return GEO_OK;
 }
 
@@ -233,7 +241,7 @@ geos_status_t nvme_submit(nvme_sqe_t *sqe)
         return GEO_E_NODEV;
     }
 
-    return nvme_submit_queue(&g_nvme->queues[NVME_QID_ADMIN], sqe);
+    return nvme_submit_queue(&g_nvme->queues[NVME_QID_ADMIN], sqe, 0);
 }
 
 /* the ring F-108 fills and the driver's readers drain. Section 7 gives it the owner: written
@@ -355,7 +363,11 @@ void nvme_irq(interrupt_frame_t *frame)
     (void)drained;
 }
 
-geos_status_t nvme_read_async(uint64_t lba, uint32_t blocks, void *buf)
+/* the read path, with the id it issued reported through `out_cid` rather than in the
+ * return. F-109 is the wrapper below; F-088 is the caller that needs the id, because the
+ * sheet's syscall answers with "un identifiant unique" and nothing else in the driver
+ * carries one. */
+static geos_status_t nvme_read_impl(uint64_t lba, uint32_t blocks, void *buf, uint16_t *out_cid)
 {
     if (blocks == 0U || buf == 0) {
         return GEO_E_INVAL;
@@ -412,7 +424,24 @@ geos_status_t nvme_read_async(uint64_t lba, uint32_t blocks, void *buf)
         sqe.prp2 = list_phys;
     }
 
-    return nvme_submit_queue(&g_nvme->queues[NVME_QID_IO], &sqe);
+    return nvme_submit_queue(&g_nvme->queues[NVME_QID_IO], &sqe, out_cid);
+}
+
+/* F-109, and the sheet is explicit about its answer: "retourne le `cid`". So the return is
+ * the id the command was given, and every refusal is negative. GEO_OK and cid zero are
+ * therefore the same word, which is why a caller tells the two apart by the sign and not
+ * by equality with zero -- `sys_read_async` below does exactly that. */
+geos_status_t nvme_read_async(uint64_t lba, uint32_t blocks, void *buf)
+{
+    uint16_t cid = 0U;
+
+    geos_status_t status = nvme_read_impl(lba, blocks, buf, &cid);
+
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    return (geos_status_t)cid;
 }
 
 /* builds the I/O queue pair through the admin queue: two commands, two completions. The CQ

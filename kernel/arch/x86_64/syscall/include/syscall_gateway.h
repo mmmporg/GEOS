@@ -77,6 +77,41 @@ geos_status_t sys_yield(syscall_frame_t *frame, uint64_t *out);
  * process outlives the first of its threads. */
 __attribute__((noreturn)) geos_status_t sys_exit(syscall_frame_t *frame, uint64_t *out);
 
+/* F-088. One block read, started from a user structure and answered with the command id
+ * the driver issued.
+ *
+ * The structure is `geos_read_async_args_t` (section 2.6, 32 bytes), copied out once with
+ * uaccess_copy_from: an offset in bytes, a length in bytes, and `dst_handle` naming a
+ * buffer the kernel pinned rather than an address the program owns. The controller writes
+ * physically, so a user address here would be a translation this kernel does not perform
+ * on a device's behalf.
+ *
+ * GEO_E_INVAL for a null argument word, a zero length, either field not a whole number of
+ * blocks, a `flags` or `reserved` word this version does not implement, a handle past the
+ * table, a length larger than the buffer, or an offset that would wrap; GEO_E_FAULT when
+ * the structure itself is unreadable; GEO_E_NODEV when the slot was never registered or
+ * there is no disk; GEO_E_BUSY when the queue is full, in which case nothing was started
+ * and the caller retries.
+ *
+ * The value that leaves is the id, not the status: it is the only name the completion will
+ * have, and a program waits for it by that number. Writing Ring 3 code against this call
+ * is what F-091's trampoline and F-092's pack mapping are waiting for, not this unit. */
+geos_status_t sys_read_async(syscall_frame_t *frame, uint64_t *out);
+
+/* the pinned buffer table F-088 reads into, and the units that hand those buffers to the
+ * engine. Not numbered by the sheet: section 5 names no registry, and F-088's argument
+ * structure presupposes one. Four slots of 64 KiB, contiguous, allocated when a slot is
+ * first claimed. The two widths are here because the demo reads them rather than
+ * repeating them: a size written twice is a size that will disagree with itself. */
+#define GEOS_READ_BUFFER_SLOTS  4U
+#define GEOS_READ_BUFFER_SIZE   (64U * 1024U)
+
+/* `size` has to be a whole number of blocks. A slot claimed twice is GEO_E_BUSY. The
+ * address is a kernel virtual address in the direct map; mapping it into a user space is
+ * the syscall that does not exist yet. */
+geos_status_t sys_read_buffer_register(uint32_t slot, uint32_t size);
+geos_status_t sys_read_buffer_address(uint32_t slot, void **out_addr, uint32_t *out_size);
+
 /* The table, sheet section 7: written by syscall_register at boot, read by
  * syscall_dispatch without a lock. A null entry is a slot nobody claimed. */
 extern syscall_fn_t g_syscall_table[MAX_SYSCALL];

@@ -282,6 +282,8 @@ void demo_nvme_run(void)
     one_ptr[0] = 0xA5U;
     one_ptr[1] = 0x5AU;
 
+    /* F-109 answers with the cid it issued, so these keys carry ids and not statuses: a
+     * negative one is a refusal, and the id is what the completion is matched on */
     demo_key_status("read1", nvme_read_async(0, DEMO_READ_ONE, one_ptr));
 
     polled = GEO_E_BUSY;
