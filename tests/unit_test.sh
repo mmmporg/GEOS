@@ -8524,8 +8524,11 @@ print $2, $3, $4; exit }')
         fail "F-078 thread_create trusts kmalloc for a 64 byte alignment"
     fi
 
-    if printf '%s' "$body" | grep -q 'if (entry < KERNEL_BASE) {'; then
-        pass "F-078 a user entry point is refused until F-082 exists"
+    # F-153 changed what happens on a user entry point -- it is accepted, provided the
+    # caller names a user stack -- but not the rule this check exists for: the point is
+    # classified against KERNEL_BASE before anything is built from it, never trusted.
+    if printf '%s' "$body" | grep -q 'user_entry = (entry < KERNEL_BASE)'; then
+        pass "F-078 the entry point is classified against KERNEL_BASE, and F-153 decides what each half needs"
     else
         fail "F-078 thread_create does not bound its entry point to the kernel half"
     fi
@@ -10281,6 +10284,93 @@ unit_f088() {
         fail "F-088 afault $(f afault)"
     fi
 }
+# F-153, added during development: a thread created by thread_create that begins its life
+# at CPL 3. What is checked is the three instruction trampoline, the fact that it and not
+# the entry point is what a user thread's context holds, and then a real fault taken at
+# Ring 3 whose frame carries CS 0x23, the entry point and the user-read error code.
+unit_f153() {
+    require_tools
+
+    local dir=build/thread3_demo
+    if ! demo_build "$dir" THREAD3_DEMO=1; then
+        fail "F-153 the demo image did not build, see $BUILD/thread3_demo_build.log"
+        return
+    fi
+
+    # three instructions, and the third is a jump: a call would leave a return address
+    # under the two words and the iretq frame would be built eight bytes too high
+    local body
+    body=$(awk '/^thread_enter_ring3:/,/^$/' "$ROOT/boot/asm/transition.asm")
+
+    if printf '%s' "$body" | grep -q 'pop rdi' && printf '%s' "$body" | grep -q 'pop rsi' \
+       && printf '%s' "$body" | grep -q 'jmp enter_ring3_iretq'; then
+        pass "F-153 the trampoline pops the entry and the user stack off the kernel stack and jumps into F-009"
+    else
+        fail "F-153 the trampoline does not do the three things it exists for"
+    fi
+
+    local create
+    create=$(awk '/^thread_t \*thread_create\(/,/^}/' "$ROOT/kernel/exec/thread.c")
+
+    if printf '%s' "$create" | grep -q 'thread_enter_ring3' \
+       && printf '%s' "$create" | grep -q 'start\[0\] = entry'; then
+        pass "F-153 a user entry point is written into the stack, not into the context's RIP"
+    else
+        fail "F-153 thread_create still starts a user entry directly"
+    fi
+
+    local cap="$BUILD/ser_f153.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-153 the demo produced no serial output"; return; }
+
+    f() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(f isr)" = "0x1" ] && [ "$(f cmap)" = "0x0" ] && [ "$(f smap)" = "0x0" ]; then
+        pass "F-153 the fault vector is claimed and both user pages are mapped"
+    else
+        fail "F-153 isr $(f isr) cmap $(f cmap) smap $(f smap)"
+    fi
+
+    if [ "$(f kbad)" = "0x1" ] && [ "$(f ubad)" = "0x1" ] && [ "$(f unalign)" = "0x1" ]; then
+        pass "F-153 a kernel thread naming a user stack, a user thread naming none, and a stack off the 16 byte grid are all refused"
+    else
+        fail "F-153 kbad $(f kbad) ubad $(f ubad) unalign $(f unalign)"
+    fi
+
+    local urip
+    urip=$(f urip)
+
+    case "$urip" in
+    0xffffffff8*)
+        if [ "$(f uok)" = "0x1" ] && [ "$(f ursp)" = "0x601000" ]; then
+            pass "F-153 the user thread is accepted, keeps its stack top, and its context points at the trampoline"
+        else
+            fail "F-153 uok $(f uok) ursp $(f ursp) urip $urip"
+        fi
+        ;;
+    *)
+        fail "F-153 the user thread's RIP is $urip, not the trampoline in the kernel half"
+        ;;
+    esac
+
+    if [ "$(f pop)" = "0x1" ] && [ "$(f back)" = "0x1" ]; then
+        pass "F-153 the demo's own frame goes into a dequeued thread, and the switch back is reached"
+    else
+        fail "F-153 pop $(f pop) back $(f back)"
+    fi
+
+    if [ "$(f pf)" = "0x1" ] && [ "$(f cs)" = "0x23" ] && [ "$(f rip)" = "0x400000" ] \
+       && [ "$(f err)" = "0x4" ]; then
+        pass "F-153 the first instruction ran at Ring 3, at the entry point, and faulted as a user read"
+    else
+        fail "F-153 pf $(f pf) cs $(f cs) rip $(f rip) err $(f err)"
+    fi
+
+    if [ "$(f zombie)" = "0x3" ] && [ "$(f clean)" = "0x1" ]; then
+        pass "F-153 the faulting thread ended through thread_exit and the block is clean"
+    else
+        fail "F-153 zombie $(f zombie) clean $(f clean)"
+    fi
+}
 unit_f070() {
     require_tools
 
@@ -10530,6 +10620,7 @@ case "${1:-all}" in
     F-107|f107) unit_f107 ;;
     F-108|f108) unit_f108 ;;
     F-109|f109) unit_f109 ;;
+    F-153|f153) unit_f153 ;;
     F-066|f066) unit_f066 ;;
     F-067|f067) unit_f067 ;;
     F-068|f068) unit_f068 ;;
@@ -10537,7 +10628,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

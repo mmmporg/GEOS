@@ -40,6 +40,7 @@ CFLAGS   += $(if $(PCI_DEMO),-DPCI_DEMO)
 CFLAGS   += $(if $(PS2_DEMO),-DPS2_DEMO)
 CFLAGS   += $(if $(NVME_DEMO),-DNVME_DEMO)
 CFLAGS   += $(if $(HDA_DEMO),-DHDA_DEMO)
+CFLAGS   += $(if $(THREAD3_DEMO),-DTHREAD3_DEMO)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
@@ -145,6 +146,7 @@ ASFLAGS  += $(if $(PCI_DEMO),-DPCI_DEMO)
 ASFLAGS  += $(if $(PS2_DEMO),-DPS2_DEMO)
 ASFLAGS  += $(if $(NVME_DEMO),-DNVME_DEMO)
 ASFLAGS  += $(if $(HDA_DEMO),-DHDA_DEMO)
+ASFLAGS  += $(if $(THREAD3_DEMO),-DTHREAD3_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

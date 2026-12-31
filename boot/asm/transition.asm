@@ -92,6 +92,23 @@ syscall_entry_asm:
     swapgs
     o64 sysret
 
+; F-153 thread_enter_ring3, added during development: no version of the sheet has it,
+; and thread_create needed it the moment a thread could be born with a user entry point.
+; F-009 takes its two arguments in registers, which is fine for a caller that lives in C
+; and fatal for a thread, whose first instruction is reached through switch_to's ret and
+; which therefore has no registers worth trusting.
+;
+; thread_create plants the two words at the top of the thread's kernel stack, in this
+; order: the Ring 3 entry point, then the Ring 3 stack top. switch_to's ret lands here
+; with RSP below them, so the trampoline only has to move them into the two registers
+; F-009 expects. jmp and not call: there is no return address to keep, and a call would
+; leave RSP eight bytes off the alignment iretq's frame is built on.
+global thread_enter_ring3
+thread_enter_ring3:
+    pop rdi                                 ; the Ring 3 entry point
+    pop rsi                                 ; the Ring 3 stack top
+    jmp enter_ring3_iretq
+
 %ifdef SYSCALL_DEMO
 ; test scaffolding for F-010: the smallest user program that reaches the gate and
 ; comes back. Copied into a user accessible page by demo_syscall.asm, then run at
@@ -109,6 +126,21 @@ demo_user_stub_start:
     jmp .hang
 demo_user_stub_end:
 demo_user_stub_len equ demo_user_stub_end - demo_user_stub_start
+%endif
+
+%ifdef THREAD3_DEMO
+; test scaffolding for F-153: the smallest user program that proves which ring it was
+; started in. It reads a page the process never mapped, so the #PF's frame carries the
+; CS the code actually ran with: 0x23 only if the trampoline did its job.
+section .rodata
+align 16
+global demo_ring3_stub_start
+global demo_ring3_stub_len
+demo_ring3_stub_start:
+    mov rax, [0x700000]                     ; not mapped: the fault is the evidence
+    hlt                                     ; never reached
+demo_ring3_stub_end:
+demo_ring3_stub_len equ demo_ring3_stub_end - demo_ring3_stub_start
 %endif
 
 section .note.GNU-stack noalloc noexec nowrite progbits

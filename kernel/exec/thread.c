@@ -45,20 +45,28 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
     }
 
     /* a thread is born runnable, so it is born into a queue: the priority has to be one
-     * the bitmap can hold. The stack is allocated below rather than accepted from the
-     * caller, because a thread that owns its stack is the only way kfree can be sure
-     * the block it frees is the block this thread ran on; a non-zero stack_top is
-     * refused instead of quietly ignored. */
-    if (priority >= MAX_PRIORITIES || stack_top != 0) {
+     * the bitmap can hold. The kernel stack is allocated below rather than accepted from
+     * the caller, because a thread that owns its stack is the only way kfree can be sure
+     * the block it frees is the block this thread ran on. stack_top is therefore the
+     * *user* stack, and which values of it are legal is decided with the entry point. */
+    if (priority >= MAX_PRIORITIES) {
         return 0;
     }
 
-    /* v1 has one entry path and it is a kernel one: the Ring 3 trampoline that would
-     * turn a user entry point plus a user stack into an iretq frame arrives with the
-     * syscall block (F-082), because that is the block that first runs a thread in
-     * Ring 3. Until then a thread whose entry lives in the user half is refused here
-     * rather than started and faulted on its first instruction. */
-    if (entry < KERNEL_BASE) {
+    /* F-153. A thread whose entry point lives in the user half is started through the
+     * trampoline: thread_enter_ring3 takes the entry and the user stack off the kernel
+     * stack and hands them to enter_ring3_iretq, so the first instruction this thread
+     * executes is already at CPL 3. Two consequences, and both are refusals here rather
+     * than faults later: a user thread needs a user stack the caller names (v1 has no
+     * image loader that would give it one), and a kernel thread must not name one,
+     * because nothing would ever read it. */
+    const geo_bool_t user_entry = (entry < KERNEL_BASE) ? GEO_TRUE : GEO_FALSE;
+
+    if (user_entry == GEO_TRUE) {
+        if (stack_top == 0U || stack_top > USER_ADDR_MAX || (stack_top & 0xFULL) != 0U) {
+            return 0;
+        }
+    } else if (stack_top != 0U) {
         return 0;
     }
 
@@ -118,7 +126,7 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
     thread->process = process;
     thread->kernel_stack_base = stack;
     thread->kernel_rsp_saved = stack + THREAD_KSTACK_SIZE;
-    thread->user_rsp = 0;
+    thread->user_rsp = (user_entry == GEO_TRUE) ? stack_top : 0U;
     thread->fpu_area = fpu;
     thread->next = 0;
     thread->wait_queue = 0;
@@ -140,8 +148,24 @@ thread_t *thread_create(struct process *process, uint64_t entry, uint64_t stack_
      * have faulted on its first aligned move. */
     uint64_t top = stack + THREAD_KSTACK_SIZE;
 
-    thread->context.rsp = top - 16U;
-    thread->context.rip = entry;
+    if (user_entry == GEO_TRUE) {
+        /* two words at the top of the kernel stack, and one empty slot under them for the
+         * switch's ret: switch_to writes RIP into [RSP] and then pops it, so a context
+         * whose RSP points three slots below the top wakes up with RSP on the entry point
+         * and the two words still in memory for thread_enter_ring3 to pop. No alignment
+         * is owed here because the trampoline is hand written; anything else would be,
+         * and that is why a kernel entry keeps the two slot margin below. */
+        uint64_t *start = (uint64_t *)(uintptr_t)(top - 16U);
+
+        start[0] = entry;
+        start[1] = stack_top;
+
+        thread->context.rsp = top - 24U;
+        thread->context.rip = (uint64_t)(uintptr_t)thread_enter_ring3;
+    } else {
+        thread->context.rsp = top - 16U;
+        thread->context.rip = entry;
+    }
 
     /* the registry first, then the process list, then the runqueue: a failure after
      * this point is impossible, so the order only has to be the one that leaves a

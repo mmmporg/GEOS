@@ -288,10 +288,11 @@ void demo_exec_run(void)
     demo_key("ptable", g_process_count);
 
     /* ---- F-078: two threads ---- */
-    /* F-078 does not take a user entry point in v1, and the demo proves it rather than
-     * working around it: the image's entry is 0x400000, and asking for it is refused.
-     * Both threads therefore get kernel entries; `first` is the one whose context the
-     * demo's own frame will overwrite, so its entry is never run. */
+    /* F-153 gave thread_create a user entry path, but it needs a user stack the caller
+     * names, and this demo has none to give: asking for the image's entry with a zero
+     * stack_top is still refused, and that refusal is what the key reports. Both threads
+     * therefore get kernel entries; `first` is the one whose context the demo's own frame
+     * will overwrite, so its entry is never run. */
     thread_t *user_entry = thread_create(process, entry, 0, PRIO_NORMAL);
     demo_key("userrefused", user_entry == 0 ? 1U : 0U);
 

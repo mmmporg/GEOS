@@ -556,6 +556,9 @@ Colonne **Erreurs** : codes de `geos_status_t` possibles ; `—` = ne peut pas �
 | F-150 | `void* operator new(size_t)` / `operator delete(void*)` | `lib/geosrt/src/new_delete.cpp` | U | Redirige vers `geos_pool_alloc` du pool global ; `new` ne doit jamais être appelé après `app_init` (EP-01). | — |
 | F-151 | `pool_t* pool_create(void* storage, uint32_t block_size, uint32_t chunk_size, uint32_t count)` | `lib/geosrt/src/memory.cpp` | U | Free-list intrusive dans le bloc fourni. `nullptr` si `count == 0`. | — |
 | F-152 | `void* pool_alloc(pool_t*)` / `void pool_free(pool_t*, void*)` | idem | U | O(1). `pool_free` d'un pointeur étranger au pool : `GEOS_ASSERT`. | — |
+| **F-153 †** | `void thread_enter_ring3(void)` | `boot/asm/transition.asm` | K | **Ajouté en développement, absent de v1.0.** Aucune version du cahier des charges ne le contient. `switch_to` (F-011) n'atterrit que sur un `ret`, donc un thread ne peut pas recevoir ses deux arguments dans des registres ; `thread_create` (F-078) dépose le point d'entrée Ring 3 puis la pile utilisateur au sommet de la pile noyau, et cette fonction les `pop` dans `RDI`/`RSI` avant de `jmp` vers F-009 (`jmp`, pas `call`, pour ne pas laisser d'adresse de retour sous la trame `iretq`). Sans elle, un thread créé avec une entrée dans la moitié utilisateur n'a aucun moyen d'être lancé. | — |
+
+> **†** marque une unité ajoutée en cours de développement : elle porte un numéro à la suite de F-152 pour que le §5 reste une séquence sans trou, mais elle ne figure dans aucune version du cahier des charges. Toute unité ajoutée plus tard suit la même convention (numéro suivant + `†` + la mention « ajouté en développement »), et `docs/changes.md` garde la raison du trou qu'elle comble.
 
 ---
 

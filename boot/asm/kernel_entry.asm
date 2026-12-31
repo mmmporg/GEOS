@@ -238,6 +238,10 @@ extern demo_nvme_run
 extern demo_hda_run
 %endif
 
+%ifdef THREAD3_DEMO
+extern demo_thread_ring3_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -566,6 +570,11 @@ kernel_entry:
     ; test build only: the audio controller, a verb on its command ring, and one buffer
     ; played through a codec until the completion interrupt says the list was read
     call demo_hda_run
+%endif
+%ifdef THREAD3_DEMO
+    ; test build only: a thread started by thread_create that runs at CPL 3 and faults
+    ; there, so the frame proves which ring the trampoline reached
+    call demo_thread_ring3_run
 %endif
 %ifdef SYSREAD_DEMO
     call demo_sysread_run

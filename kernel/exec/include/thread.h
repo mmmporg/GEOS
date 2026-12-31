@@ -98,12 +98,17 @@ _Static_assert(sizeof(context_t) % 16 == 0, "switch_to needs a 16 byte context")
  * a thread nothing will ever pick. The caller does not have to enqueue it.
  *
  * Refused with null, without leaking: no process or a zero entry, a priority the
- * bitmap cannot hold, a non-zero stack_top (the stack is allocated by this function so
- * that the block freed later is provably the one the thread ran on -- the sheet's
- * parameter is kept and answered rather than ignored), and an entry point in the user half. That last one is a v1 limit rather than a design: a Ring 3 thread
- * needs the iretq trampoline of F-082 to become one, and until that block exists a
- * user entry would simply fault on its first instruction. user_rsp is stored anyway,
- * so the trampoline has nothing to recompute.
+ * bitmap cannot hold, a user entry whose stack_top is zero, above USER_ADDR_MAX or not
+ * 16 byte aligned, and a kernel entry that names a stack_top at all (the kernel stack is
+ * allocated by this function so that the block freed later is provably the one the
+ * thread ran on -- the sheet's parameter is kept and answered rather than ignored).
+ *
+ * F-153, added during development and absent from every version of the sheet: a user
+ * entry point is no longer refused. thread_enter_ring3, hand written next to F-009,
+ * takes the entry and the user stack off the top of the kernel stack and iretq's into
+ * them, so the thread's first instruction already runs at CPL 3. That is what user_rsp
+ * here is for: it is where the trampoline starts the thread, and the only reason a
+ * Ring 3 thread needs nothing else from this structure.
  *
  * Returns null when the descriptor, the stack or the FPU area cannot be allocated,
  * with everything already taken given back. */
@@ -138,6 +143,12 @@ void thread_block(wait_queue_t *queue);
  * may be woken; anything else is a GEOS_ASSERT, because waking a runnable thread
  * double-runs it and waking a ZOMBIE resurrects it. */
 void thread_wake(thread_t *thread);
+
+/* F-153, added during development. Declared here because thread_create (C, this module)
+ * is the only writer of a context that starts at Ring 3, and because the demo reads it
+ * to check the slot it was given. void, no arguments: everything it needs is on the
+ * kernel stack it was entered with. Never returns. */
+void thread_enter_ring3(void);
 
 /* the registry, published for F-076's iteration and for the demo. Written only here. */
 extern thread_t *g_threads[MAX_THREADS];

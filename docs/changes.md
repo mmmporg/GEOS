@@ -3209,3 +3209,62 @@ written before its test, because the emulator's behaviour had to be discovered b
 could assert anything. No `unit_f110..unit_f117` exists yet. The tests will be written when the
 codec path is decidable, either on hardware or on an emulator that answers, and until then the
 eight units are `written, register-verified` in the status table, not `green`.
+
+## F-153: the trampoline that lets a thread be born at Ring 3
+
+The sheet has F-009 `enter_ring3_iretq` and F-078 `thread_create`, and no unit between them.
+That is a hole rather than an omission: F-009 takes its two arguments in `RDI` and `RSI`, which
+is fine for a caller written in C, and impossible for a thread, whose first instruction is
+reached through `switch_to`'s `ret` and which therefore owns no register worth trusting. F-078
+papered over it -- a user entry point was refused, with a comment pointing at "F-082", a unit
+that does not exist -- so nothing could ever create a Ring 3 thread, and F-091 `sys_thread_create`
+would have had nothing to submit to.
+
+The unit is numbered F-153, one past the sheet's F-152, and marked `†` in section 5 and in the
+status table: it carries a number so the sequence has no hole, and the mark says it comes from
+development and not from any version of the cahier des charges. The convention is now written
+down in section 5, where the next addition will find it.
+
+**The code.** Three instructions, next to F-009 in `boot/asm/transition.asm`:
+
+    thread_enter_ring3:
+        pop rdi                  ; the Ring 3 entry point
+        pop rsi                  ; the Ring 3 stack top
+        jmp enter_ring3_iretq
+
+`thread_create` plants those two words at the top of the kernel stack, in that order, and gives
+the context an RSP three slots below the top, because `switch_to` writes RIP into `[RSP]` and
+then pops it: the `ret` lands on the trampoline with RSP on the entry point. `jmp` and not
+`call`, deliberately: a call would leave a return address under the two words and build the
+`iretq` frame eight bytes too high, and there is nothing to return to anyway.
+
+`thread_create` no longer refuses a user entry point, and three new refusals replace the old
+blanket one: a user entry with a zero stack top, one above `USER_ADDR_MAX`, one not on the 16
+byte grid -- and, unchanged in spirit, a kernel entry that names a user stack at all. The
+`stack_top` parameter finally means what the sheet says it means rather than being required to
+be zero; `user_rsp` is now written instead of stored as zero.
+
+**The evidence.** A new demo, `kernel/exec/thread_ring3_demo.c` (`THREAD3_DEMO`), maps a ten
+byte user program at 0x400000 whose only instruction reads 0x700000, an address the process never
+mapped, and a user stack at 0x600000. The demo's own frame moves into a holder thread, blocks,
+and the user thread runs. The #PF arrives with CS 0x23, RIP 0x400000 and error code 0x4 -- Ring 3,
+at the address the caller asked for, as a user read. Measured on QEMU 8.2.2:
+
+    isr 1  cmap 0  smap 0  kbad 1  ubad 1  unalign 1  uok 1  ursp 0x601000
+    urip 0xffffffff80119aa0  pop 1  back 1  pf 1  cs 0x23  rip 0x400000  err 0x4
+    zombie 3  clean 1
+
+`unit_f153` has 8 checks: the three instructions and the jump, the entry written into the stack
+instead of the context's RIP, the two mappings, the three refusals, the trampoline in the
+context, the switch out and back, the fault's three fields, and the zombie. F-153 is green.
+
+Two older things had to move with it, and neither changes behaviour: F-078's static check
+asserted the old refusal, so it now asserts the classification (`user_entry = (entry <
+KERNEL_BASE)`) that F-153 kept, and `exec_demo.c`'s comment and `userrefused` key now say that
+the demo's request is refused for lack of a user stack rather than for lack of a trampoline.
+F-078 was re-run after the change: 14 checks over F-078 and F-153, 0 failures.
+
+**What is still missing, named.** `scheduler_switch` does not load CR3: PC-13 lists five writes
+and none of them is the address space, so which process a thread runs in is still the caller's
+business. The demo switches to the process's space by hand before blocking. A real scheduler
+needs that unit, and the sheet does not have one.
