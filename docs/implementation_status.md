@@ -129,6 +129,8 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-154 † | `scheduler_activate` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-154` (11 checks) | green (added during development, not in v1.0) |
 | F-155 † | `process_destroy` | `kernel/exec/process.c` | `tests/unit_test.sh F-155` (10 checks) | green (added during development, not in v1.0) |
 | F-156 † | `scheduler_start_first` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-156` (9 checks) | green (added during development, not in v1.0) |
+| F-159 † | `fb_probe` | `kernel/drivers/gpu/framebuffer.c` | `tests/unit_test.sh F-159` (14 checks) | green (added during development, not in v1.0) |
+| F-160 † | `fb_present_rect` | `kernel/drivers/gpu/framebuffer.c` | `tests/unit_test.sh F-160` (9 checks) | green (added during development, not in v1.0) |
 
 ## Working environment
 
@@ -379,7 +381,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-089, F-090 and F-092, blocked on the drivers they call (the GPU submit path, the HDA stream, and the .gap pack loader), and F-118 and beyond, nothing written. F-091 and F-093 are green and were done before their neighbours for that reason: a worker thread and the frame clock call no device at all. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet.
+Not yet verified: F-089, F-090 and F-092, blocked on the drivers they call (the GPU submit path, the HDA stream, and the .gap pack loader), and F-118 and beyond, nothing written. F-159 and F-160 are green: the framebuffer the firmware leaves behind is adopted and drawn into, and the two units are the floor F-118 to F-123 will fall back on. F-091 and F-093 are green and were done before their neighbours for that reason: a worker thread and the frame clock call no device at all. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet.
 
 ## Notes on F-051
 

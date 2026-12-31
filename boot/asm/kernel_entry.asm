@@ -246,6 +246,10 @@ extern demo_thread_ring3_run
 extern demo_sched_activate_run
 %endif
 
+%ifdef FB_DEMO
+extern demo_fb_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -598,6 +602,11 @@ extern demo_sys_unit_run
     ; test build only: a worker created by the gate, on the stack the kernel built for it,
     ; and the frame clock that reports how many calls the gate has seen
     call demo_sys_unit_run
+%endif
+%ifdef FB_DEMO
+    ; test build only: the framebuffer the header asked GRUB2 for, adopted, drawn into at
+    ; both corners, and the four refusals around an off-screen rectangle
+    call demo_fb_run
 %endif
     mov rdi, rbx
     call kernel_main

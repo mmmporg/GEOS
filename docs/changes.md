@@ -3516,3 +3516,44 @@ Two decisions came with them, in `docs/gpu_audio_backends.md`:
 What remains the owner's to supply is deferred, on purpose, into
 `docs/owner_inputs_required.md`: the codec dump of each machine, and the register manual of the
 GPU family that matters, with the four extractables each manual must contain to be usable.
+## F-159 † and F-160 † -- the screen the firmware leaves behind
+
+Two units that are not in v1.0 of the sheet, because the sheet's graphics section begins with a
+device that answers commands and a machine whose adapter is unknown has no such device.
+
+**F-159 `fb_probe`.** Reads tag type 8 of the multiboot2 block and adopts the region it names.
+The tag exists only if GRUB2 was asked for a video mode, and the request is an *optional* header
+tag 5 written into the multiboot2 header in `boot/asm/boot.asm` -- optional so that a firmware
+that cannot set the mode still boots, and behind `FB_DEMO` so that the other forty five images
+keep the text mode they were tested in. The probe validates before it maps: a tag under eight
+bytes or one that runs past the end of the block is GEO_E_INVAL, a pitch under one scan line of
+the depth claimed is GEO_E_INVAL, a depth that is not 15/16/24/32 is GEO_E_INVAL, and no tag at
+all, a `framebuffer_type` other than direct RGB, or a region over 32 MiB is GEO_E_NODEV -- "no
+screen described" is not an error, it is an answer. The physical base is aligned down to a page
+(the mapping call refuses an unaligned one) and the offset that alignment removed is kept in
+`virt`, so no caller has to know it happened.
+
+**F-160 `fb_present_rect`.** Copies a tightly packed rectangle into the screen one scan line at
+a time at the destination's *pitch*. The one thing that must be right is that pitch is not width
+times depth: firmware pads the line, and a blit that assumed equality shears the image on exactly
+the machines that pad. A rectangle off the screen is refused rather than clipped -- a caller with
+an off-screen rectangle has a bug and clipping would hide it.
+
+Evidence, on the demo image (`FB_DEMO=1`, QEMU, 1024x768 at 32 bits, pitch 0x1000, base
+0xfd000000, 0x300000 bytes mapped): the tag's fields printed rather than assumed, a 4x4 pattern
+written at the origin read back byte for byte through a second pointer, the same pattern at
+`(width-4, height-4)` read back through the last pixel of the screen, the four refusals each
+returning GEO_E_INVAL, and the walk's refusals reached through blocks the demo builds itself
+(`notag` NODEV, `shorttag` INVAL, `shortpitch` INVAL, `indexed` NODEV, `badbpp` INVAL,
+`toolarge` NODEV, `tinyblock` INVAL, `nullout` INVAL).
+
+**The one gap, and what forced it.** Every mode QEMU answers here comes back with a pitch of
+exactly width times depth, so the padding the unit exists for never appears on the real screen
+and `margin` is 1 by construction. Rather than claim a proof it does not have, the demo carries a
+screen of its own -- 64 by 32 at 24 bits with sixteen bytes of padding per line -- and the
+stride is proved there: `synstride` is 1 only if the sixteen bytes right of every written row are
+still 0xEE, and `synrb` only if the pixels land where the rectangle asked. A firmware with a
+padded pitch will behave the same way; this is the closest the emulator can get to saying so.
+
+Both units are green: `tests/unit_test.sh F-159` (14 checks), `F-160` (9 checks), default image
+still builds and F-093 still passes, `total cr: 0`.

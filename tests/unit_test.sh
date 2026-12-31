@@ -11055,6 +11055,227 @@ unit_f093() {
     fi
 }
 
+# F-159 fb_probe
+# Reads tag type 8 out of the block GRUB2 hands over, adopts the region it names, and refuses
+# everything the specification allows a block to say badly. The demo image asks GRUB2 for a
+# video mode in its multiboot2 header (boot/asm/boot.asm, FB_DEMO only), so the tag exists in
+# this variant and does not exist in any other.
+unit_f159() {
+    require_tools
+
+    if grep -q 'geos_status_t fb_probe' "$ROOT/kernel/drivers/gpu/include/framebuffer.h"; then
+        pass "F-159 fb_probe is published"
+    else
+        fail "F-159 fb_probe is not declared in framebuffer.h"
+    fi
+
+    # the tag is a wire structure: 8 bytes of header and 24 of fields
+    local dir=build/fb_demo
+    if ! demo_build "$dir" FB_DEMO=1; then
+        fail "F-159 the demo image did not build, see $BUILD/fb_demo_build.log"
+        return
+    fi
+
+    local size
+    size=$(readelf -sW "$dir/geos.elf" | awk '$8 == "fb_probe" { print $2, $3, $4; exit }')
+
+    if [ -n "$size" ] && [ "$(printf '%s' "$size" | awk '{ print $3 }')" = "FUNC" ] \
+       && [ "$(printf '%s' "$size" | awk '{ print $2 }')" -ne 0 ]; then
+        pass "F-159 fb_probe is a published function with a body"
+    else
+        fail "F-159 fb_probe is not a function in the image"
+    fi
+
+    # the walk must refuse a tag whose size cannot be trusted, and must not read past the block
+    local body
+    body=$(awk '/^geos_status_t fb_probe\(/,/^}/' "$ROOT/kernel/drivers/gpu/framebuffer.c")
+
+    if printf '%s' "$body" | grep -q 'total_size'; then
+        pass "F-159 the walk is bounded by the block size and not by the end tag alone"
+    else
+        fail "F-159 fb_probe walks without the size of the block as a bound"
+    fi
+
+    if printf '%s' "$body" | grep -q 'vmm_map_mmio'; then
+        pass "F-159 the region is adopted through the one mapping call that settles the cache policy"
+    else
+        fail "F-159 fb_probe maps device memory by hand"
+    fi
+
+    local cap="$BUILD/ser_f159.txt"
+    local dir=build/fb_demo
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-159 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g sfbinfo)" = "0x30" ] && [ "$(g sfbtag)" = "0x20" ]; then
+        pass "F-159 the info block is 48 bytes and the tag 32, as the specification lays them out"
+    else
+        fail "F-159 sfbinfo $(g sfbinfo) sfbtag $(g sfbtag)"
+    fi
+
+    if [ "$(g tag)" = "0x0" ]; then
+        pass "F-159 GRUB2 answered the header's video request: a tag type 8 was found and adopted"
+    else
+        fail "F-159 tag $(g tag), either no mode was asked for or the probe refused the one given"
+        return
+    fi
+
+    local addr pitch width height bpp ftype
+    addr=$(( $(g addr) ))
+    pitch=$(( $(g pitch) ))
+    width=$(( $(g w) ))
+    height=$(( $(g h) ))
+    bpp=$(( $(g bpp) ))
+    ftype=$(( $(g ftype) ))
+
+    if [ "$addr" -ne 0 ] && [ "$((addr % 4096))" -eq 0 ]; then
+        pass "F-159 the region starts at a page boundary, which is why the probe aligns down and keeps the lead"
+    else
+        fail "F-159 addr $(g addr) is zero or not page aligned"
+    fi
+
+    if [ "$width" -gt 0 ] && [ "$height" -gt 0 ] && [ "$bpp" -eq 32 ] && [ "$ftype" -eq 1 ]; then
+        pass "F-159 a direct RGB mode at 32 bits, ${width}x${height}, was adopted"
+    else
+        fail "F-159 w $width h $height bpp $bpp ftype $ftype"
+    fi
+
+    # a scan line is width times depth and the pitch is at least that; the demo's pad key says
+    # whether the two differ, and the pitch must agree with it
+    local tight pad
+    tight=$((width * 4))
+    pad=$(( $(g pad) ))
+
+    if [ "$pitch" -ge "$tight" ] && { { [ "$pad" -eq 0 ] && [ "$pitch" -eq "$tight" ]; } \
+                                      || { [ "$pad" -eq 1 ] && [ "$pitch" -gt "$tight" ]; }; }; then
+        pass "F-159 the pitch is the stride the mode needs, tight or padded as the mode says"
+    else
+        fail "F-159 pitch $pitch tight $tight pad $pad"
+    fi
+
+    local size_field lead
+    size_field=$(( $(g size) ))
+    lead=$(( $(g lead) ))
+
+    if [ "$lead" -eq 0 ] && [ "$size_field" -ge "$((pitch * height))" ] \
+       && [ "$((size_field % 4096))" -eq 0 ]; then
+        pass "F-159 the mapped size covers every scan line and is a whole number of pages"
+    else
+        fail "F-159 size $(g size) lead $lead for ${pitch}x${height}"
+    fi
+
+    if [ "$(g notag)" = "0xfffffffffffffff7" ]; then
+        pass "F-159 a block with no framebuffer tag is GEO_E_NODEV, not an error"
+    else
+        fail "F-159 notag $(g notag)"
+    fi
+
+    if [ "$(g shorttag)" = "0xffffffffffffffff" ] && [ "$(g tinyblock)" = "0xffffffffffffffff" ]; then
+        pass "F-159 a tag of four bytes and a block of eight are refused before anything is read"
+    else
+        fail "F-159 shorttag $(g shorttag) tinyblock $(g tinyblock)"
+    fi
+
+    if [ "$(g shortpitch)" = "0xffffffffffffffff" ] && [ "$(g badbpp)" = "0xffffffffffffffff" ]; then
+        pass "F-159 a pitch under one scan line and a depth with no byte count are GEO_E_INVAL"
+    else
+        fail "F-159 shortpitch $(g shortpitch) badbpp $(g badbpp)"
+    fi
+
+    if [ "$(g indexed)" = "0xfffffffffffffff7" ] && [ "$(g toolarge)" = "0xfffffffffffffff7" ]; then
+        pass "F-159 an indexed mode and a region over the mapping budget are GEO_E_NODEV"
+    else
+        fail "F-159 indexed $(g indexed) toolarge $(g toolarge)"
+    fi
+
+    if [ "$(g nullout)" = "0xffffffffffffffff" ]; then
+        pass "F-159 a null result pointer is refused before the block is even walked"
+    else
+        fail "F-159 nullout $(g nullout)"
+    fi
+}
+
+# F-160 fb_present_rect
+# Puts a tightly packed rectangle into the adopted screen at the destination's pitch, and
+# refuses an off-screen one instead of clipping it.
+unit_f160() {
+    require_tools
+
+    if grep -q 'geos_status_t fb_present_rect' "$ROOT/kernel/drivers/gpu/include/framebuffer.h"; then
+        pass "F-160 fb_present_rect is published"
+    else
+        fail "F-160 fb_present_rect is not declared in framebuffer.h"
+    fi
+
+    # the stride is the whole unit: a blit that used width times depth would pass any read back
+    # of a tight mode and shear every padded one
+    local body
+    body=$(awk '/^geos_status_t fb_present_rect\(/,/^}/' "$ROOT/kernel/drivers/gpu/framebuffer.c")
+
+    if printf '%s' "$body" | grep -q 'fb->pitch'; then
+        pass "F-160 the destination stride is the pitch, not the width times the depth"
+    else
+        fail "F-160 fb_present_rect does not use the pitch as the stride"
+    fi
+
+    if ! printf '%s' "$body" | grep -qE '\b(memcpy|rep movs)'; then
+        pass "F-160 the copy is written here, byte wide over device memory, with no library call behind it"
+    else
+        fail "F-160 fb_present_rect calls a copy routine"
+    fi
+
+    local dir=build/fb_demo
+    if ! demo_build "$dir" FB_DEMO=1; then
+        fail "F-160 the demo image did not build, see $BUILD/fb_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f160.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-160 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g run)" = "0x0" ] && [ "$(g rb)" = "0x1" ]; then
+        pass "F-160 a four by four pattern written at the origin reads back byte for byte"
+    else
+        fail "F-160 run $(g run) rb $(g rb)"
+    fi
+
+    if [ "$(g edge)" = "0x0" ] && [ "$(g edgeok)" = "0x1" ]; then
+        pass "F-160 the same pattern at the far corner lands on the last scan lines of the screen"
+    else
+        fail "F-160 edge $(g edge) edgeok $(g edgeok)"
+    fi
+
+    if [ "$(g margin)" = "0x1" ]; then
+        pass "F-160 the padding right of the rectangle survives the blit on the firmware's own screen"
+    else
+        fail "F-160 margin $(g margin)"
+    fi
+
+    if [ "$(g nullsrc)" = "0xffffffffffffffff" ] && [ "$(g oob)" = "0xffffffffffffffff" ] \
+       && [ "$(g start)" = "0xffffffffffffffff" ] && [ "$(g zero)" = "0xffffffffffffffff" ]; then
+        pass "F-160 a null source, a rectangle past the right edge, one starting at it, and a zero width are all GEO_E_INVAL"
+    else
+        fail "F-160 nullsrc $(g nullsrc) oob $(g oob) start $(g start) zero $(g zero)"
+    fi
+
+    # the mode QEMU gives has a tight pitch, so the padding the unit exists for is proved on a
+    # screen of the demo's own: 64 by 32 at 24 bits, sixteen bytes of padding per line
+    if [ "$(g synrun)" = "0x0" ] && [ "$(g synstride)" = "0x1" ] && [ "$(g synrb)" = "0x1" ]; then
+        pass "F-160 on a padded pitch the bytes right of every written row are untouched, and the pixels land where they belong"
+    else
+        fail "F-160 synrun $(g synrun) synstride $(g synstride) synrb $(g synrb)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-160 every key of the framebuffer demo agrees"
+    else
+        fail "F-160 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -11139,6 +11360,8 @@ case "${1:-all}" in
     F-088|f088) unit_f088 ;;
     F-091|f091) unit_f091 ;;
     F-093|f093) unit_f093 ;;
+    F-159|f159) unit_f159 ;;
+    F-160|f160) unit_f160 ;;
     F-094|f094) unit_f094 ;;
     F-095|f095) unit_f095 ;;
     F-096|f096) unit_f096 ;;
@@ -11166,7 +11389,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f153; unit_f154; unit_f155; unit_f156 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f159; unit_f160; unit_f153; unit_f154; unit_f155; unit_f156 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 

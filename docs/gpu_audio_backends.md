@@ -42,7 +42,7 @@ instead of pretending.
 | F-157 † | `geos_status_t gpu_backend_register(const gpu_ops_t *ops)` | `drivers/gpu/gpu_device.c` | boot-time registration, the same pattern as `syscall_register`; the sheet assumes one GPU driver |
 | F-158 † | `const gpu_ops_t *gpu_backend_find(pci_device_t *dev)` | idem | the selection policy, which the sheet never names |
 | F-159 † | `geos_status_t fb_probe(mb2_info_t *info, framebuffer_info_t *out)` | `drivers/gpu/framebuffer.c` | reads the multiboot2 framebuffer tag; no unit of the sheet owns graphics without a GPU |
-| F-160 † | `void fb_present_rect(const framebuffer_info_t *, const void *src)` | idem | the pitch-aware blit that is `present` when there is no queue |
+| F-160 † | `geos_status_t fb_present_rect(const framebuffer_info_t *, const void *src, uint32_t x, uint32_t y, uint32_t w, uint32_t h)` | idem | the pitch-aware blit that is `present` when there is no queue |
 
 `gpu_init` keeps F-118 and calls `gpu_backend_find`; F-119 … F-123 forward to the selected ops
 and refuse `GEO_E_NODEV` where the backend has nothing to forward to. No signature of the sheet

@@ -19,7 +19,7 @@ INCLUDES := -Iabi -Ikernel/include -Ikernel/arch/x86_64/include \
             -Ikernel/arch/x86_64/syscall/include \
             -Ikernel/arch/x86_64/interrupts/include \
             -Ikernel/sched/include -Ikernel/exec/include -Ikernel/mm/include -Ikernel/drivers/io/include \
-            -Ikernel/drivers/audio/hda/include -Ifastpath/include \
+            -Ikernel/drivers/audio/hda/include -Ikernel/drivers/gpu/include -Ifastpath/include \
             -Ilib/geosrt/include
 
 # kernel flags are fixed by EP-10, no implicit host library, no red zone, no PIC
@@ -44,6 +44,7 @@ CFLAGS   += $(if $(THREAD3_DEMO),-DTHREAD3_DEMO)
 CFLAGS   += $(if $(SCHEDACT_DEMO),-DSCHEDACT_DEMO)
 CFLAGS   += $(if $(LIFECYCLE_DEMO),-DLIFECYCLE_DEMO)
 CFLAGS   += $(if $(SYSUNIT_DEMO),-DSYSUNIT_DEMO)
+CFLAGS   += $(if $(FB_DEMO),-DFB_DEMO)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
@@ -153,6 +154,7 @@ ASFLAGS  += $(if $(THREAD3_DEMO),-DTHREAD3_DEMO)
 ASFLAGS  += $(if $(SCHEDACT_DEMO),-DSCHEDACT_DEMO)
 ASFLAGS  += $(if $(LIFECYCLE_DEMO),-DLIFECYCLE_DEMO)
 ASFLAGS  += $(if $(SYSUNIT_DEMO),-DSYSUNIT_DEMO)
+ASFLAGS  += $(if $(FB_DEMO),-DFB_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain
