@@ -26,12 +26,18 @@ mb2_header_start:
     dd mb2_header_end - mb2_header_start                ; header size
     dd 0x100000000 - (0xE85250D6 + (mb2_header_end - mb2_header_start))
 %ifdef FB_DEMO
+%define FB_MODE_REQUEST
+%endif
+%ifdef CONSOLE_DEMO
+%define FB_MODE_REQUEST
+%endif
+%ifdef FB_MODE_REQUEST
 ; Optional header tag type 5, the framebuffer request: 1024x768 at 32 bits. Without it GRUB2
 ; never enters a graphics mode and never emits tag type 8, so the framebuffer unit would have
 ; nothing to read -- and that is exactly the state of every other image here, which is why the
-; request is behind the demo switch instead of being always on. Flags bit 0 clear means
-; optional: a machine whose firmware cannot set the mode still boots, in text mode, and the
-; kernel answers GEO_E_NODEV instead of failing the boot.
+; request is behind a demo switch instead of being always on. Flags bit 0 clear means optional:
+; a machine whose firmware cannot set the mode still boots, in text mode, and the kernel answers
+; GEO_E_NODEV instead of failing the boot.
 align 8
     dw 5                                                ; framebuffer tag
     dw 0                                                ; optional, not required

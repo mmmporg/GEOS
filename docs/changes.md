@@ -3557,3 +3557,60 @@ padded pitch will behave the same way; this is the closest the emulator can get 
 
 Both units are green: `tests/unit_test.sh F-159` (14 checks), `F-160` (9 checks), default image
 still builds and F-093 still passes, `total cr: 0`.
+
+### F-165 †, F-166 † and F-167 † -- a text console on the framebuffer
+
+Three units again not in v1.0, and for a reason that is not architectural but practical: everything
+GEOS says today goes out of COM1, and a laptop has no serial port. Without a console the kernel can
+boot perfectly on real hardware and say nothing. This is the floor under `panic` and under the
+kernel's own early output; it is not a terminal and has no input path yet.
+
+**The font.** `tools/font8x16.ps1` rasterises Ubuntu Mono at fifteen pixels with
+`SingleBitPerPixelGridFit` through GDI+, then shifts the whole family by a measured offset (`OX=3`,
+`OY=-1`) so the leftmost ink lands on column 0 and the topmost on row 1. One offset for the family
+rather than one per glyph, because a per-glyph shift turns text into ransom note. The result is
+`kernel/drivers/gpu/font8x16.c`: 95 glyphs, sixteen bytes each, one bit per pixel, first byte the
+top row, bit 7 the left column. The glyphs are Ubuntu Mono's, under the Ubuntu Font Licence, so the
+table is redistributable in a way a table cut from a Microsoft font would not be. Capitals occupy
+rows 5 to 14 because `(` and `|` reach the top of the cell and pull the whole family down; the five
+empty rows above are the price of that, and the line spacing stays even.
+
+**F-165 `console_init`.** Adopts a probed screen as a grid. The cell is eight by sixteen, so a 1024x768
+mode is 128 columns by 48 rows, and the grid is computed rather than assumed -- the next mode, whatever
+firmware picks, still gets a full screen. It refuses a depth other than 24 or 32 bits with GEO_E_NODEV:
+those are the two whose byte order is not a guess. A null screen or an unmapped one is GEO_E_INVAL. On
+success every pixel of the screen is painted with the background, so a console that starts on a screen
+still showing the firmware's logo does not print over it.
+
+**F-166 `console_putc`.** One character, and the four behaviours around it. The cell is filled with the
+background first, then the glyph's lit bits are written in the foreground colour, so a character
+replaces whatever was under it; then the cursor advances. `\n` is a feed and a return together, `\r`
+returns, `\b` steps back one cell and blanks it, `\t` advances to the next multiple of four. At the last
+column the cursor wraps to column zero of the next line before the next character is drawn, so a line of
+exactly the screen's width does not scroll the screen. At the last line it scrolls: the rows move up by
+`width * bytes_per_pixel` bytes each -- not by `pitch`, which would drag the padding along and shear the
+text on a machine whose firmware pads -- and the bottom line is blanked.
+
+**F-167 `console_write`.** The loop, and nothing else: every character goes through `console_putc`, and a
+status other than GEO_OK is returned rather than ignored, so a string that fails halfway is a failure and
+not a string that looks written. A null string is GEO_E_INVAL.
+
+**Evidence, on the demo image (`CONSOLE_DEMO=1`, QEMU, 1024x768 at 32 bits).** `tag 0x0` and `init 0x0`
+(the mode GRUB2 set was adopted), `cellw 0x8` `cellh 0x10`, `cols 0x80` `rows 0x30` (128 by 48, which is
+the mode divided by the cell), `glyph 0x1a` and `bits 0x1a` -- the same 26 lit pixels counted in the glyph
+and read back out of the framebuffer, which is the only way to know the bits landed where the cell is;
+`blank 0x0` (the next cell untouched), `cy 0x1`, `wrapcol 0x0` `wraprow 0x2` (one wrap, after the last
+character), `scroll 0x1` (the line that was second is now first), `cleared 0x0`, and the three refusals
+`nullinit` INVAL, `badbpp` NODEV, `nullstr` INVAL. A screendump of the running image was taken through
+QEMU's monitor and read back: the page of characters the scroll test wrote, and the demo's last line
+"GEOS console ready." beneath it. That is what a machine with no serial port will show.
+
+**Deliberately not wired yet.** `console_init` is not called from `kernel_main`. The boot sequence there
+is a table of eight steps whose first seven are still null pointers, so the default image stops at step 0
+and there is nothing for a console to report; and a console that prints nothing is indistinguishable from a
+console that is broken. The wiring belongs with the boot sequence, not before it. The demo image is the
+one to write to a USB stick: it proves the framebuffer path on real hardware, which is exactly what the
+serial port cannot do.
+
+Both the tests and the image are green: `tests/unit_test.sh F-165` (10 checks), `F-166` (10 checks),
+`F-167` (4 checks), `F-159` and `F-160` still pass, the default image still builds, `total cr: 0`.

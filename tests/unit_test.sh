@@ -11276,6 +11276,243 @@ unit_f160() {
     fi
 }
 
+# F-165 console_init
+# Adopts a probed screen as a text grid: geometry from the mode, every pixel painted with the
+# background, the cursor at the origin.
+unit_f165() {
+    require_tools
+
+    if grep -q 'geos_status_t console_init' "$ROOT/kernel/drivers/gpu/include/console.h"; then
+        pass "F-165 console_init is published"
+    else
+        fail "F-165 console_init is not declared in console.h"
+    fi
+
+    # the geometry is a division by the cell, and the cell is the font's, so the two constants
+    # must exist and the division must use them
+    local body
+    body=$(awk '/^geos_status_t console_init\(/,/^}/' "$ROOT/kernel/drivers/gpu/console.c")
+
+    if printf '%s' "$body" | grep -q 'CONSOLE_CELL_W' && printf '%s' "$body" | grep -q 'CONSOLE_CELL_H'; then
+        pass "F-165 the grid is the mode divided by the cell the font fixes"
+    else
+        fail "F-165 console_init does not derive the grid from the cell size"
+    fi
+
+    if printf '%s' "$body" | grep -q 'bytes_per_pixel != 3U' && printf '%s' "$body" | grep -q 'bytes_per_pixel != 4U'; then
+        pass "F-165 only 24 and 32 bit depths are accepted, the two whose pixel layout is unambiguous"
+    else
+        fail "F-165 console_init accepts a depth it cannot write"
+    fi
+
+    # the font table itself: 95 glyphs, sixteen rows each, no glyph empty by accident
+    if grep -q 'FONT_COUNT (FONT_LAST - FONT_FIRST + 1U)' "$ROOT/kernel/drivers/gpu/include/font8x16.h"; then
+        pass "F-165 the font covers exactly the code points 32 to 126"
+    else
+        fail "F-165 the font's range is not the one the console claims"
+    fi
+
+    local dir=build/console_demo
+    if ! demo_build "$dir" CONSOLE_DEMO=1; then
+        fail "F-165 the demo image did not build, see $BUILD/console_demo_build.log"
+        return
+    fi
+
+    local glyphs
+    glyphs=$(grep -c 'code 0x' "$ROOT/kernel/drivers/gpu/font8x16.c")
+
+    if [ "${glyphs:-0}" = "95" ]; then
+        pass "F-165 the table holds 95 glyphs, sixteen bytes each"
+    else
+        fail "F-165 the font table holds ${glyphs:-0} glyphs, not 95"
+    fi
+
+    local cap="$BUILD/ser_f165.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-165 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g tag)" = "0x0" ] && [ "$(g init)" = "0x0" ]; then
+        pass "F-165 the system console adopted the mode GRUB2 set"
+    else
+        fail "F-165 tag $(g tag) init $(g init)"
+    fi
+
+    if [ "$(g cellw)" = "0x8" ] && [ "$(g cellh)" = "0x10" ]; then
+        pass "F-165 the cell is eight by sixteen, which is the font's cell and the grid's unit"
+    else
+        fail "F-165 cellw $(g cellw) cellh $(g cellh)"
+    fi
+
+    # the header asked for 1024x768, so the grid is that mode divided by the cell: 128 by 48
+    local cols rows
+    cols=$(( $(g cols) ))
+    rows=$(( $(g rows) ))
+
+    if [ "$cols" -eq 128 ] && [ "$rows" -eq 48 ]; then
+        pass "F-165 1024x768 is 128 by 48 cells, which is the mode divided by eight and by sixteen"
+    else
+        fail "F-165 cols $cols rows $rows"
+    fi
+
+    if [ "$(g nullinit)" = "0xffffffffffffffff" ]; then
+        pass "F-165 a null screen is GEO_E_INVAL"
+    else
+        fail "F-165 nullinit $(g nullinit)"
+    fi
+
+    if [ "$(g badbpp)" = "0xfffffffffffffff7" ]; then
+        pass "F-165 a sixteen bit mode is GEO_E_NODEV rather than a guess at its channel layout"
+    else
+        fail "F-165 badbpp $(g badbpp)"
+    fi
+}
+
+# F-166 console_putc
+# One character at the cursor, and the four behaviours around it: the glyph, the advance, the
+# wrap at the right edge, the scroll at the bottom.
+unit_f166() {
+    require_tools
+
+    if grep -q 'geos_status_t console_putc' "$ROOT/kernel/drivers/gpu/include/console.h"; then
+        pass "F-166 console_putc is published"
+    else
+        fail "F-166 console_putc is not declared in console.h"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t console_putc\(/,/^}/' "$ROOT/kernel/drivers/gpu/console.c")
+
+    local handled=0
+    local c
+    for c in "c == '\n'" "c == '\r'" "c == '\b'" "c == '\t'"; do
+        if printf '%s' "$body" | grep -qF "$c"; then
+            handled=$((handled + 1))
+        fi
+    done
+
+    if [ "$handled" = "4" ]; then
+        pass "F-166 the feed, the return, the backspace and the tab each have their own path"
+    else
+        fail "F-166 $handled of the four control characters are handled"
+    fi
+
+    if awk '/^static void con_scroll\(/,/^}/' "$ROOT/kernel/drivers/gpu/console.c" | grep -q 'width \* (uint64_t)g_console.fb.bytes_per_pixel'; then
+        pass "F-166 the scroll moves width times depth per line, not the padded pitch"
+    else
+        fail "F-166 the scroll copies the whole scan line including its padding"
+    fi
+
+    if awk '/^static void con_draw_cell\(/,/^}/' "$ROOT/kernel/drivers/gpu/console.c" | grep -q 'g_console.bg'; then
+        pass "F-166 the cell is painted with the background too, so a character replaces the one under it"
+    else
+        fail "F-166 a glyph is drawn without clearing its cell"
+    fi
+
+    local dir=build/console_demo
+    if ! demo_build "$dir" CONSOLE_DEMO=1; then
+        fail "F-166 the demo image did not build, see $BUILD/console_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f166.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-166 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    local glyph bits
+    glyph=$(( $(g glyph) ))
+    bits=$(( $(g bits) ))
+
+    if [ "$bits" -gt 0 ] && [ "$glyph" -eq "$bits" ]; then
+        pass "F-166 the cell holds exactly the $bits lit pixels of the glyph, read back out of the framebuffer"
+    else
+        fail "F-166 glyph $glyph bits $bits"
+    fi
+
+    if [ "$(g blank)" = "0x0" ]; then
+        pass "F-166 the cell right of it is untouched: one character occupies one cell"
+    else
+        fail "F-166 blank $(g blank)"
+    fi
+
+    if [ "$(g cy)" = "0x1" ]; then
+        pass "F-166 a line feed is a feed and a return together"
+    else
+        fail "F-166 cy $(g cy)"
+    fi
+
+    if [ "$(g wrapcol)" = "0x0" ] && [ "$(g wraprow)" = "0x2" ]; then
+        pass "F-166 the line wraps once, after its last character, to column zero of the next line"
+    else
+        fail "F-166 wrapcol $(g wrapcol) wraprow $(g wraprow)"
+    fi
+
+    if [ "$(g scroll)" = "0x1" ]; then
+        pass "F-166 a line written at the last line pushes the screen up and the top line becomes the second"
+    else
+        fail "F-166 scroll $(g scroll)"
+    fi
+
+    if [ "$(g cleared)" = "0x0" ]; then
+        pass "F-166 the line that entered at the bottom is empty of foreground pixels"
+    else
+        fail "F-166 cleared $(g cleared)"
+    fi
+}
+
+# F-167 console_write
+# The loop, and the refusal of a string that is not there.
+unit_f167() {
+    require_tools
+
+    if grep -q 'geos_status_t console_write' "$ROOT/kernel/drivers/gpu/include/console.h"; then
+        pass "F-167 console_write is published"
+    else
+        fail "F-167 console_write is not declared in console.h"
+    fi
+
+    local body
+    body=$(awk '/^geos_status_t console_write\(/,/^}/' "$ROOT/kernel/drivers/gpu/console.c")
+
+    if printf '%s' "$body" | grep -q 'console_putc'; then
+        pass "F-167 every character goes through the one function that draws a character"
+    else
+        fail "F-167 console_write draws on its own instead of calling console_putc"
+    fi
+
+    if printf '%s' "$body" | grep -q 'status != GEO_OK'; then
+        pass "F-167 a string that fails halfway reports the failure instead of looking written"
+    else
+        fail "F-167 console_write swallows the status of a character"
+    fi
+
+    local dir=build/console_demo
+    local cap="$BUILD/ser_f167.txt"
+
+    if [ ! -f "$cap.clean" ]; then
+        if ! demo_build "$dir" CONSOLE_DEMO=1; then
+            fail "F-167 the demo image did not build, see $BUILD/console_demo_build.log"
+            return
+        fi
+        demo_run "$dir" "$cap" '^clean ' || { fail "F-167 the demo produced no serial output"; return; }
+    fi
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g nullstr)" = "0xffffffffffffffff" ]; then
+        pass "F-167 a null string is GEO_E_INVAL"
+    else
+        fail "F-167 nullstr $(g nullstr)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-167 every key of the console demo agrees"
+    else
+        fail "F-167 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -11362,6 +11599,9 @@ case "${1:-all}" in
     F-093|f093) unit_f093 ;;
     F-159|f159) unit_f159 ;;
     F-160|f160) unit_f160 ;;
+    F-165|f165) unit_f165 ;;
+    F-166|f166) unit_f166 ;;
+    F-167|f167) unit_f167 ;;
     F-094|f094) unit_f094 ;;
     F-095|f095) unit_f095 ;;
     F-096|f096) unit_f096 ;;
@@ -11389,7 +11629,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f159; unit_f160; unit_f153; unit_f154; unit_f155; unit_f156 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f159; unit_f160; unit_f165; unit_f166; unit_f167; unit_f153; unit_f154; unit_f155; unit_f156 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
