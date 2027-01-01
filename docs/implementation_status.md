@@ -48,7 +48,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-035 | `ioapic_route` | done |
 | F-036 | `acpi_parse_rsdp` | done |
 | F-037 | `acpi_madt_foreach` | done |
-| F-038 | `panic` | done |
+| F-038 | `panic` | done, on both channels: serial and the framebuffer console |
 | F-039 | `log_push` | done |
 | F-040 | `pmm_init` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-040` | green |
 | F-041 | `pmm_alloc_frame` | `kernel/mm/pmm.c` | `tests/unit_test.sh F-041` | green |
@@ -73,7 +73,7 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-060 | `runqueue_init` | `kernel/sched/runqueue.c` | `tests/unit_test.sh F-060` | green |
 | F-061 | `runqueue_push` | `kernel/sched/runqueue.c` | `tests/unit_test.sh F-061` | green |
 | F-062 | `runqueue_pop_highest` | `kernel/sched/runqueue.c` | `tests/unit_test.sh F-062` | green |
-| F-063 | `scheduler_init` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-063` | green |
+| F-063 | `scheduler_init` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-063` | green, and wired in as the tenth boot stage |
 | F-064 | `scheduler_enqueue` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-064` | green |
 | F-065 | `scheduler_pick_next` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-065` | green |
 | F-066 | `scheduler_tick` | `kernel/sched/scheduler.c` | `tests/unit_test.sh F-066` | green |
@@ -387,7 +387,7 @@ twenty one or thirty low bits gone. Everything that makes that safe is a refusal
   walk starts. That is what makes the eventual unmap of a large page a region operation
   rather than a table scan.
 
-Not yet verified: F-089, F-090 and F-092, blocked on the drivers they call (the GPU submit path, the HDA stream, and the .gap pack loader), and F-118 and beyond, nothing written. F-159 and F-160 are green: the framebuffer the firmware leaves behind is adopted and drawn into, and the two units are the floor F-118 to F-123 will fall back on. F-091 and F-093 are green and were done before their neighbours for that reason: a worker thread and the frame clock call no device at all. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet.
+Not yet verified: F-089, F-090 and F-092, blocked on the drivers they call (the GPU submit path, the HDA stream, and the .gap pack loader), and F-118 and beyond, nothing written. F-159 and F-160 are green: the framebuffer the firmware leaves behind is adopted and drawn into, and the two units are the floor F-118 to F-123 will fall back on. F-091 and F-093 are green and were done before their neighbours for that reason: a worker thread and the frame clock call no device at all. F-110 to F-117 are written and verified against the controller registers; F-113 and F-117 also need a codec that answers, and the HDA model of QEMU 8.2.2 does not consume a command at all; the whole block waits for the real Arch HDA to be run by hand, and no test is written for it yet. Two wiring points are closed and green: F-063 is the tenth stage of the boot sequence (the sequence is ten steps, F-014 reads the idle thread g_cpu_locals.current back off the machine), and F-038 writes its banner and message to the framebuffer console as well as the serial port, which is what makes a failure visible on a machine with no cable. The boot ends announcing GEOS idle; it cannot yet hand the CPU to a thread of a process, because the first such thread is a Ring 3 thread and needs an image (F-075, F-134).
 
 ## Notes on F-051
 

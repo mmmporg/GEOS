@@ -254,6 +254,10 @@ extern demo_fb_run
 extern demo_console_run
 %endif
 
+%ifdef CONSOLE_PANIC_DEMO
+extern demo_console_panic_run
+%endif
+
 %ifdef MB2_DEMO
 extern demo_mb2_run
 %endif
@@ -624,6 +628,11 @@ extern demo_sys_unit_run
     ; test build only: the same screen given to the text console, one glyph read back pixel by
     ; pixel, the wrap at the edge, the scroll at the bottom, and the three refusals
     call demo_console_run
+%endif
+%ifdef CONSOLE_PANIC_DEMO
+    ; test build only: the console up, two ordinary lines on it, then a real panic -- so the
+    ; screenshot shows the banner F-038 writes and not a line about it
+    call demo_console_panic_run
 %endif
 %ifdef MB2_DEMO
     ; test build only: a block built tag by tag, copied, asked for its tags, and the four

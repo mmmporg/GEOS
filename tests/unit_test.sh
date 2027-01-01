@@ -67,7 +67,14 @@ qemu_until() {
         if [ "$marker" != "-" ]; then
             grep -qE "$marker" "$cap" 2>/dev/null && break
         else
-            size=$(wc -c < "$cap" 2>/dev/null)
+            # the capture is opened by QEMU a moment after the process starts, so the file can
+            # legitimately not exist yet; the redirection's own message is the shell's, which is
+            # why the test is done before the read instead of silencing it afterwards
+            if [ -f "$cap" ]; then
+                size=$(wc -c < "$cap")
+            else
+                size=0
+            fi
             size=${size:-0}
             if [ "$size" -gt 0 ] && [ "$size" = "$prev" ]; then
                 quiet=$((quiet + 1))
@@ -1224,6 +1231,15 @@ unit_f013() {
 unit_f014() {
     require_tools
 
+    # The image this test describes is the default one, and it is built first, before a single
+    # symbol is read: reading the ELF before building it is how this test once passed against
+    # an image the tree no longer produced, and a stale ELF is worse than a stale iso because
+    # it also hides a missing symbol behind a symbol that no longer exists.
+    if ! make BUILD="$BUILD" iso > "$BUILD/f014_build.log" 2>&1; then
+        fail "F-014 the default image did not build, see $BUILD/f014_build.log"
+        return
+    fi
+
     local sym
     sym=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
     if [ -z "$sym" ]; then
@@ -1231,14 +1247,14 @@ unit_f014() {
         return
     fi
 
-    # The nine steps exist as name strings in .rodata, and their offsets must
-    # increase in the order of the boot sequence: that is EF-01's order plus the console
-    # slot added during development (F-165 †), checked on the emitted image rather than on
-    # the source.
+    # The ten steps exist as name strings in .rodata, and their offsets must
+    # increase in the order of the boot sequence: that is EF-01's order plus the two slots
+    # added during development (F-165 †, the console, sixth; F-063, the scheduler's init,
+    # tenth), checked on the emitted image rather than on the source.
     local ro
     ro=$(readelf -p .rodata "$ELF" 2>/dev/null)
     local prev=0 in_order=1 missing=""
-    for step_name in mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init; do
+    for step_name in mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init scheduler_init; do
         local off
         off=$(printf '%s\n' "$ro" | awk -v n="$step_name" '$3 == n { o = $2; gsub(/[^0-9a-fA-F]/, "", o); print o; exit }')
         if [ -z "$off" ]; then
@@ -1255,17 +1271,23 @@ unit_f014() {
     if [ -n "$missing" ]; then
         fail "F-014 step name(s) absent from .rodata:$missing"
     elif [ "$in_order" -eq 1 ]; then
-        pass "F-014 the nine steps are named and laid out in the boot order"
+        pass "F-014 the ten steps are named and laid out in the boot order"
     else
         fail "F-014 step names are not in the boot order"
     fi
 
-    local sym_at sym_name sym_status sym_table
+    local sym_at sym_name sym_status sym_table sym_idle sym_locals
     sym_at=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_at" { print $2; exit }')
     sym_name=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_name" { print $2; exit }')
     sym_status=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_stopped_status" { print $2; exit }')
     sym_table=$(readelf -sW "$ELF" | awk '$8 == "boot_steps" { print $2; exit }')
-    if [ -z "$sym_at" ] || [ -z "$sym_name" ] || [ -z "$sym_status" ] || [ -z "$sym_table" ]; then
+    # F-063's evidence: the scheduler's own init ran, so this CPU owns an idle thread and
+    # `current` names it. The two offsets are the layout of cpu_local.h (current at 24,
+    # idle_thread at 40), and both are frozen there by the structure's comments.
+    sym_idle=$(readelf -sW "$ELF" | awk '$8 == "kernel_boot_idle_declared" { print $2; exit }')
+    sym_locals=$(readelf -sW "$ELF" | awk '$8 == "g_cpu_locals" { print $2; exit }')
+    if [ -z "$sym_at" ] || [ -z "$sym_name" ] || [ -z "$sym_status" ] || [ -z "$sym_table" ] \
+        || [ -z "$sym_idle" ] || [ -z "$sym_locals" ]; then
         fail "F-014 boot state symbols absent from the image"
         return
     fi
@@ -1273,13 +1295,7 @@ unit_f014() {
     local out="$BUILD/qemu_f014.log"
     rm -f "$out"
 
-    # the image this test boots is the default one, so it is built here rather than assumed:
-    # a stale iso under build/ is an image this test would be describing instead of the tree
-    if ! make BUILD="$BUILD" iso > "$BUILD/f014_build.log" 2>&1; then
-        fail "F-014 the default image did not build, see $BUILD/f014_build.log"
-        return
-    fi
-
+    # the image was built at the top of this test, so all that is left is to boot it
     {
         sleep 8
         printf 'x /1xg 0x%s\n' "$(hexadd "$sym_table" 0)"
@@ -1291,6 +1307,12 @@ unit_f014() {
         printf 'x /1xg 0x%s\n' "$(hexadd "$sym_name" 0)"
         sleep 1
         printf 'x /1xw 0x%s\n' "$(hexadd "$sym_status" 0)"
+        sleep 1
+        printf 'x /1xw 0x%s\n' "$(hexadd "$sym_idle" 0)"
+        sleep 1
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym_locals" 24)"
+        sleep 1
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym_locals" 40)"
         sleep 1
         printf 'info registers\n'
         sleep 1
@@ -1305,23 +1327,41 @@ unit_f014() {
     local dump
     dump=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out.clean")
 
-    local tname tfn vat vname vstatus
+    local tname tfn vat vname vstatus vidle vcur vidleth
     tname=$(printf '%s\n' "$dump" | sed -n 1p)
     tfn=$(printf '%s\n' "$dump" | sed -n 2p)
     vat=$(printf '%s\n' "$dump" | sed -n 3p)
     vname=$(printf '%s\n' "$dump" | sed -n 4p)
     vstatus=$(printf '%s\n' "$dump" | sed -n 5p)
+    vidle=$(printf '%s\n' "$dump" | sed -n 6p)
+    vcur=$(printf '%s\n' "$dump" | sed -n 7p)
+    vidleth=$(printf '%s\n' "$dump" | sed -n 8p)
 
     # The tree's frontier today: every slot of the sequence has a unit behind it, so the walk
     # runs to the end, nothing fails, and no step name is published because no step stopped.
-    if [ "$vat" = "00000009" ] && [ "$vstatus" = "00000000" ] && [ "$vname" = "0000000000000000" ] \
+    if [ "$vat" = "0000000a" ] && [ "$vstatus" = "00000000" ] && [ "$vname" = "0000000000000000" ] \
         && [ "$tfn" != "0000000000000000" ]; then
-        pass "F-014 the sequence ran to the end: nine steps, no failure, no name published"
+        pass "F-014 the sequence ran to the end: ten steps, no failure, no name published"
     else
         fail "F-014 wrong frontier: fn=$tfn at=$vat status=$vstatus name=$vname table=$tname"
     fi
 
-    if [ "$(printf '%s\n' "$dump" | wc -l | tr -d ' ')" -eq 5 ]; then
+    # the end of the walk, then the park it announced: two different facts, one dump each
+    if [ "$vidle" = "00000001" ]; then
+        pass "F-014 the boot declared its idle park after the sequence"
+    else
+        fail "F-014 idle declaration never raised: $vidle"
+    fi
+
+    # and the scheduler's own evidence, on the machine rather than in the unit test of F-063:
+    # this CPU's `current` is its idle thread, and that thread is the one F-063 built
+    if [ -n "$vcur" ] && [ "$vcur" = "$vidleth" ] && [ "$vcur" != "0000000000000000" ]; then
+        pass "F-014 scheduler_init ran: cpu0's current thread is its idle thread"
+    else
+        fail "F-014 no idle thread installed: current=$vcur idle=$vidleth"
+    fi
+
+    if [ "$(printf '%s\n' "$dump" | wc -l | tr -d ' ')" -eq 8 ]; then
         pass "F-014 boot state is readable right after the handover"
     else
         fail "F-014 unexpected number of monitor dumps"
@@ -1335,8 +1375,8 @@ unit_f014() {
 
     local stages
     stages=$(grep -c '^\[boot\] ' "$trace" 2>/dev/null || echo 0)
-    if [ "$stages" = "9" ] && grep -q '^GEOS boot complete' "$trace"; then
-        pass "F-014 the serial trace names all nine stages and reaches the end"
+    if [ "$stages" = "10" ] && grep -q '^GEOS boot complete' "$trace"; then
+        pass "F-014 the serial trace names all ten stages and reaches the end"
     else
         fail "F-014 serial trace has $stages stage lines and no completion"
     fi
@@ -1344,7 +1384,7 @@ unit_f014() {
     # the sequence's own order, read off that trace rather than off the source
     local order
     order=$(tr -d '\r' < "$trace" | grep '^\[boot\] ' | sed 's/^\[boot\] //' | tr '\n' ' ')
-    if [ "$order" = "mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init " ]; then
+    if [ "$order" = "mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init scheduler_init " ]; then
         pass "F-014 the stages ran in the boot sequence's order"
     else
         fail "F-014 stage order wrong: $order"
@@ -4711,6 +4751,14 @@ unit_f038() {
         fail "F-038 panic never calls the ring dump"
     fi
 
+    # the same message on the screen: a machine with no serial cable is the machine a user
+    # has, and a panic only on the wire is a panic nobody reads
+    if printf '%s' "$dis" | grep -q '<console_write>'; then
+        pass "F-038 panic writes to the console as well as the serial port"
+    else
+        fail "F-038 panic never touches the console"
+    fi
+
     local demo=build/fatal_demo
     wipe "$demo"
     if ! make FATAL_DEMO=1 BUILD="$demo" iso > "$BUILD/f038_build.log" 2>&1; then
@@ -4807,6 +4855,36 @@ unit_f038() {
         fail "F-038 the null panic returned"
     else
         pass "F-038 the null panic does not return either"
+    fi
+
+    # and the same panic on a machine that has a screen instead of a cable: the message is
+    # written to the console by the same call, so this image proves the path the user's own
+    # machine takes. The picture itself is taken by hand (screendump), not by this test --
+    # what is checkable here is that the console was adopted and that the banner still
+    # reached a channel a test can read.
+    local demo3=build/console_panic_demo
+    wipe "$demo3"
+    if ! make CONSOLE_PANIC_DEMO=1 BUILD="$demo3" iso > "$BUILD/f038_console_build.log" 2>&1; then
+        fail "F-038 console panic demo did not build, see $BUILD/f038_console_build.log"
+        return
+    fi
+
+    local ser3="$BUILD/ser_f038_console.txt"
+    qemu_until "$ser3" '-' 40 \
+        -machine q35 -m 512M -cdrom "$demo3/geos.iso" -boot d -display none -no-reboot
+
+    if [ ! -s "$ser3" ]; then
+        fail "F-038 the console panic demo produced no serial output"
+        return
+    fi
+    tr -d '\r' < "$ser3" > "$ser3.clean"
+
+    if grep -q 'demo: the console is up' "$ser3.clean" && \
+        grep -q '\*\*\* GEOS PANIC \*\*\*' "$ser3.clean" && \
+        grep -q '^message demo: a panic belongs on the screen' "$ser3.clean"; then
+        pass "F-038 with the console adopted, the same panic prints on both channels"
+    else
+        fail "F-038 console panic trace: $(tr '\n' '|' < "$ser3.clean" | cut -c1-160)"
     fi
 }
 

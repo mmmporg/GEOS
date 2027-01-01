@@ -15,8 +15,11 @@ typedef struct mb2_info mb2_info_t;
 
 /* number of steps of the boot sequence. EF-01 fixes eight; the ninth -- the framebuffer
  * console -- was added during development, with F-165 †, and sits after the VMM and before
- * ACPI so that a machine with no serial port shows every later failure. */
-#define KERNEL_BOOT_STEP_COUNT 9
+ * ACPI so that a machine with no serial port shows every later failure. The tenth -- the
+ * scheduler's own init -- is also a development addition (F-063 wired in), and sits last
+ * because every part of it allocates: the idle thread and its 16 KiB kernel stack come out
+ * of the heap, so it cannot run before F-058's arena exists. */
+#define KERNEL_BOOT_STEP_COUNT 10
 
 /* size of every per CPU table: cpu_local blocks, TSS, runqueues. The reference
  * sheet fixes it at 32; the per CPU structures are indexed by cpu_id_t and a
@@ -36,6 +39,12 @@ extern mb2_info_t *kernel_boot_info;
 extern uint32_t kernel_boot_stopped_at;
 extern const char *kernel_boot_stopped_name;
 extern geos_status_t kernel_boot_stopped_status;
+
+/* 1 when the sequence finished and kernel_main announced the idle park on both channels.
+ * Not a stage: the boot state above says how far the walk got, this says the machine went
+ * on to hand itself over to an idle CPU, and a test reads both so that "stopped at ten
+ * with a status" can never be mistaken for "reached the end". */
+extern volatile uint32_t kernel_boot_idle_declared;
 
 /* Sheet section 7's counters, of which this file owns the first one because that is
  * where the sheet puts it: how many calls have crossed the gate since boot. F-093 reads

@@ -4,7 +4,10 @@
  * relocated first because everything after it reads it, the descriptor tables
  * come before the first interrupt, the memory managers before anything that
  * allocates, ACPI before the LAPIC because the LAPIC base comes from the MADT,
- * and the syscall MSRs last because they are the gate to Ring 3.
+ * and the syscall MSRs last because they are the gate to Ring 3. Two stages were
+ * added during development -- the framebuffer console (F-165 †, sixth, after the
+ * VMM and before ACPI) and the scheduler's init (F-063, tenth, last because it is
+ * the only one that allocates) -- and both are marked as such in the table.
  *
  * Each step returns a status. The first non zero one stops the sequence: the
  * step that failed is recorded, then the CPU is parked. A step whose unit is not
@@ -27,6 +30,7 @@
 #include "lapic.h"
 #include "multiboot2.h"
 #include "pmm.h"
+#include "scheduler.h"
 #include "serial.h"
 #include "syscall_gateway.h"
 #include "vmm.h"
@@ -49,6 +53,11 @@ volatile uint32_t g_log_head;
 uint32_t kernel_boot_stopped_at = KERNEL_BOOT_STEP_COUNT;
 const char *kernel_boot_stopped_name;
 geos_status_t kernel_boot_stopped_status;
+
+/* 1 once the sequence has finished and the machine has said it is idle. The boot state
+ * above says how far the boot got; this says it got all the way and announced the park, so
+ * a test can tell "the walk ended" from "the walk ended and nobody noticed". */
+volatile uint32_t kernel_boot_idle_declared;
 
 /* sheet section 7, written by F-084's dispatch and read by F-093's clock; here because
  * the sheet puts it here, next to the trace ring it also puts here */
@@ -184,11 +193,28 @@ static geos_status_t boot_lapic_init(void)
     return GEO_OK;
 }
 
-/* The nine steps, in the order of the boot sequence. The consoles slot is the one added
- * during development (F-165 †); the eight others are EF-01's, unchanged and in its order.
+/* The tenth slot, added during development: F-063 is wired in here, and it is the first
+ * stage whose failure is a memory failure rather than a hardware one. It builds the idle
+ * thread of this CPU and its runqueue, and it is the only unit of the scheduler that can
+ * report a status -- an empty heap makes it GEO_E_NOMEM, and a boot without an idle thread
+ * is a boot whose first switch has nowhere to land.
+ *
+ * It comes after every table it reads: `scheduler_init` calls `cpu_current`, whose answer is
+ * the block `cpu_local_init` writes into GS before the sequence starts, and it allocates
+ * from F-058's arena, which needs no init of its own -- the arena is a static array and
+ * `kmalloc` seeds its single free block on the first call, which is exactly why the sheet
+ * gives this unit no initialisation function. */
+static geos_status_t boot_scheduler_init(void)
+{
+    return scheduler_init((cpu_id_t)0);
+}
+
+/* The ten steps, in the order of the boot sequence. Two of them are development additions --
+ * the console (F-165 †, sixth) and the scheduler's init (F-063, tenth); the eight others are
+ * EF-01's, unchanged and in its order.
  *
  * The attribute used is deliberate: with every slot filled the compiler can still prove
- * the table's content and fold the walk, and the eight names -- now nine -- are the
+ * the table's content and fold the walk, and the eight names -- now ten -- are the
  * contract of EF-01, so they stay emitted.
  *
  * The names are also what a stopped boot prints, and what the unit test reads out of the
@@ -204,6 +230,7 @@ static const boot_step_t boot_steps[KERNEL_BOOT_STEP_COUNT]
     { "acpi_init",     boot_acpi_init },      /* F-170 †: RSDP, MADT, I/O unit, overrides */
     { "lapic_init",    boot_lapic_init },     /* LAPIC armed, TSC calibrated */
     { "syscall_init",  boot_syscall_init },   /* F-082: STAR, LSTAR, FMASK */
+    { "scheduler_init", boot_scheduler_init },/* F-063 †: the idle thread and the queue */
 };
 
 /* Park the CPU for good and publish why, on both channels: a machine that stops at a named
@@ -286,6 +313,17 @@ uint32_t log_push(const char *msg)
     return head - start;
 }
 
+/* one line, both channels, for the part of a panic a person has to read without a serial
+ * cable. The console refuses every call until its own stage has run, and that refusal is
+ * deliberately ignored here for the same reason as in `boot_say`: the message must never
+ * depend on the screen being there. Numbers stay on the serial port -- the console has no
+ * formatter, and a dying kernel is the last place to grow one. */
+static void panic_say(const char *text)
+{
+    serial_write(text);
+    (void)console_write(text);
+}
+
 /* F-038.
  *
  * The order is the contract's, and each step is there because of what would happen
@@ -314,14 +352,15 @@ __attribute__((noreturn)) void panic(const char *msg)
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
 
     serial_write("\r\n*** GEOS PANIC ***\r\n");
+    (void)console_write("\r\n*** GEOS PANIC ***\r\n");
 
-    serial_write("message ");
+    panic_say("message ");
     if (msg != 0) {
-        serial_write(msg);
+        panic_say(msg);
     } else {
-        serial_write("(none)");
+        panic_say("(none)");
     }
-    serial_write("\r\n");
+    panic_say("\r\n");
 
     panic_line("rip", (uint64_t)(uintptr_t)__builtin_return_address(0));
     panic_line("rsp", rsp);
@@ -371,14 +410,24 @@ geos_status_t kernel_main(mb2_info_t *info)
     }
 
     /* The sequence is over and nothing failed: the kernel is running on its own tables, with
-     * the firmware's interrupts described and the gate armed. What comes next -- heap, devices,
-     * scheduler, processes -- is not this function's business; the state it leaves is what
-     * everything else starts from. */
+     * the firmware's interrupts described, the gate armed, and the idle thread of this CPU
+     * built and owned. What comes next -- devices, the engine's process, threads -- is not
+     * this function's business; the state it leaves is what everything else starts from. */
     boot_say("\r\nGEOS boot complete\r\n");
     boot_say_value("steps", KERNEL_BOOT_STEP_COUNT);
     boot_say_value("rsdp", acpi_rsdp_phys());
     boot_say_value("ioapic", (uint64_t)acpi_ioapic_window());
     boot_say_value("lapic", (uint64_t)acpi_madt_lapic_addr());
+
+    /* The machine ends the boot owning nothing but an idle thread, and says so rather than
+     * simply falling off the end: `kernel_entry.asm` parks whatever returns from here with
+     * interrupts off, and a park nobody announced reads like a hang. The word is `idle`
+     * because `current` is the idle thread F-063 built and no queue holds anything else --
+     * a thread of a process cannot be started yet: `thread_create` refuses a kernel entry
+     * point and `process_create` refuses an entry outside the user half, which is the
+     * engine's image arriving with F-075 and F-134. */
+    boot_say("\r\nGEOS idle: nothing queued on cpu0, the CPU halts here\r\n");
+    kernel_boot_idle_declared = 1U;
 
     return GEO_OK;
 }

@@ -3708,3 +3708,79 @@ run.
 
 Green: `F-014` (6 checks), `F-021`, `F-022`, `F-025`, `F-036`, `F-040`, `F-045`, `F-093`, `F-159`,
 `F-160`, `F-165` to `F-167`, `F-168` to `F-170`; `total cr: 0`.
+
+## The boot ends in an idle thread -- F-063 wired in, and panic reaches the screen
+
+Two things were left undone when the sequence was filled: nothing brought the scheduler up, so the
+machine had no thread at all, and `panic` wrote only to the serial port, so a machine without a
+cable showed a hang where it should show a message. Both are closed here, and neither adds a unit
+to the sheet: F-063 exists and passes, F-038 exists and passes; what was missing was the wiring,
+which is what the boot path is.
+
+### The tenth slot: F-063 `scheduler_init`
+
+The boot sequence is ten steps now, and the tenth is `scheduler_init(0)`. It goes last, and the
+reason is allocation rather than hardware: F-063 takes the idle thread's descriptor and its 16 KiB
+kernel stack out of F-058's heap, so it cannot run before the arena exists -- and the arena exists
+from the first `kmalloc`, because it is a static array whose single free block `kmalloc` seeds on
+the first call. That is also why there is no heap stage to add: the sheet gives this unit no
+initialisation function, and a `heap_init` invented here would be a stage that does nothing.
+
+Order, precisely: after `syscall_init`, because nothing upstream needs a thread; after
+`cpu_local_init`, which runs before the sequence and writes the block `cpu_current` returns, since
+F-063 asks for the CPU whose idle thread it is building.
+
+What the machine can prove afterwards, read through the QEMU monitor rather than assumed:
+
+    kernel_boot_stopped_at       0x0000000a
+    kernel_boot_stopped_status   0x00000000
+    kernel_boot_stopped_name     0
+    kernel_boot_idle_declared    1
+    g_cpu_locals.current         == g_cpu_locals.idle_thread, both non-zero
+
+That last line is the whole unit, checked on the machine and not in its own test: the thread the
+CPU calls current is the idle thread F-063 built. `preempt_count` reads 0, so nothing is holding
+the CPU unpreemptible, and the runqueue is empty.
+
+### `GEOS idle`, and why it is not "idle" in the full sense yet
+
+`kernel_main` now ends by saying so on both channels -- `GEOS idle: nothing queued on cpu0, the CPU
+halts here` -- and raising `kernel_boot_idle_declared`. Before this the machine simply fell off the
+end of the sequence into the assembly's hang, and a park nobody announced reads like a crash.
+
+The sentence is chosen carefully, because the machine is not yet running a thread it created. It
+cannot be: `process_create` refuses an entry above `USER_ADDR_MAX` and `thread_create` refuses a
+kernel entry point, so the first thread of a process is a Ring 3 thread and needs an image. v1 has
+no loader for that yet -- F-075 loads the ELF, F-134 starts the engine -- so the honest state after
+the boot is "current is the idle thread and nothing is queued", which is exactly what the trace
+says. Handing the CPU to a real thread is F-156 `scheduler_start_first`, written and tested, and it
+will be called from the engine's startup and nowhere earlier.
+
+### `panic` on the console
+
+F-038's body gains one channel: the banner and the message go to the framebuffer console as well
+as to the serial port, through a small `panic_say` that ignores the console's refusal -- the same
+rule `boot_say` follows, and for the same reason: the message must never depend on the screen
+existing. The numbers (`rip`, `rsp`, `cr3`) stay on the serial port, because the console has no
+formatter and a dying kernel is the last place to grow one.
+
+The evidence is a picture, and it is the only kind of evidence this path can have: the CPU is
+parked when it runs. A new `CONSOLE_PANIC_DEMO` image adopts the screen, writes two ordinary lines
+through the console, and calls the real `panic`. The screenshot taken through the QEMU monitor
+shows the two lines, then the banner, then the message -- written by F-038 itself, not by the demo.
+
+### Two defects in the harness, both found by this batch
+
+`unit_f014` read the ELF before `make` built it. Pointed at a stale ELF it reported the new step
+name absent from `.rodata` and `kernel_boot_idle_declared` absent from the symbol table -- both
+true of the old image and both false of the tree. The image is now built at the top of the test,
+before a single symbol is read: a stale iso makes a test describe an image the tree no longer
+produces, and a stale ELF also hides a missing symbol behind one that used to exist.
+
+`qemu_until` read its capture file before QEMU had opened it, and the failing redirection printed
+`No such file or directory` into every trace that used the helper. The file is now tested for
+existence before it is read, which is the fix as well as the reason the message appeared.
+
+Green: `F-014` (ten checks, rewritten for the tenth step and reading the idle thread back),
+`F-038` (two new: the console call in the disassembly, and the console image that really panics),
+plus the sweep of the previous batch; `total cr: 0`.
