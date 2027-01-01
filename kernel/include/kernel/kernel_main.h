@@ -13,8 +13,10 @@
  * arrives with the physical memory manager, nothing dereferences it yet */
 typedef struct mb2_info mb2_info_t;
 
-/* number of steps of the boot sequence, fixed by EF-01 */
-#define KERNEL_BOOT_STEP_COUNT 8
+/* number of steps of the boot sequence. EF-01 fixes eight; the ninth -- the framebuffer
+ * console -- was added during development, with F-165 †, and sits after the VMM and before
+ * ACPI so that a machine with no serial port shows every later failure. */
+#define KERNEL_BOOT_STEP_COUNT 9
 
 /* size of every per CPU table: cpu_local blocks, TSS, runqueues. The reference
  * sheet fixes it at 32; the per CPU structures are indexed by cpu_id_t and a

@@ -14,6 +14,7 @@
 
 #include "acpi.h"
 
+#include "ioapic.h"
 #include "types.h"
 
 #define DIRECT_MAP_BASE 0xFFFF800000000000ULL
@@ -303,4 +304,129 @@ uint64_t acpi_find_rsdp(void)
     }
 
     return 0;
+}
+
+/* F-170 † -- what the step adopted, kept for the boot trace. Zero is an answer here,
+ * not an error: a machine without ACPI or without a MADT is a machine the kernel already
+ * has an assumption for. */
+static uint64_t g_acpi_rsdp_phys;
+static uint32_t g_acpi_ioapic_window;
+
+uint64_t acpi_rsdp_phys(void)
+{
+    return g_acpi_rsdp_phys;
+}
+
+uint32_t acpi_ioapic_window(void)
+{
+    return g_acpi_ioapic_window;
+}
+
+/* The first I/O unit the MADT names. The first and not all of them: a second I/O unit is
+ * a machine with more than twenty-four pins, and every route the kernel makes today is on
+ * the first one; a unit that is adopted and never routed to would only add a way to be
+ * wrong. */
+typedef struct {
+    uint32_t mmio;
+    uint32_t gsi_base;
+    uint8_t  found;
+} madt_ioapic_pick_t;
+
+static void madt_pick_ioapic(const void *entry, void *user)
+{
+    madt_ioapic_pick_t *pick = (madt_ioapic_pick_t *)user;
+    const madt_ioapic_t *unit = (const madt_ioapic_t *)entry;
+
+    if (pick->found != 0U || unit->length < sizeof(madt_ioapic_t)) {
+        return;
+    }
+
+    pick->mmio = unit->address;
+    pick->gsi_base = unit->gsi_base;
+    pick->found = 1;
+}
+
+/* Overrides are applied after the unit exists, because an override is a write to one of
+ * its redirection entries and there is nothing to write to until then. */
+typedef struct {
+    uint32_t applied;
+} madt_iso_count_t;
+
+static void madt_apply_iso(const void *entry, void *user)
+{
+    madt_iso_count_t *count = (madt_iso_count_t *)user;
+    const madt_iso_t *iso = (const madt_iso_t *)entry;
+
+    if (iso->length < sizeof(madt_iso_t)) {
+        return;
+    }
+
+    ioapic_add_iso(iso->bus, iso->source, iso->gsi, iso->flags);
+    count->applied++;
+}
+
+geos_status_t acpi_init(mb2_info_t *info)
+{
+    uint64_t rsdp = 0;
+
+    g_acpi_rsdp_phys = 0;
+    g_acpi_ioapic_window = 0;
+
+    if (info == 0) {
+        return GEO_E_INVAL;
+    }
+
+    /* revision 2 first: a machine that publishes both publishes the newer one as the
+     * authoritative copy, and the 1.0 one as a compatibility view */
+    const mb2_tag_t *tag = mb2_find_tag(info, MB2_TAG_ACPI_NEW);
+    if (tag == 0) {
+        tag = mb2_find_tag(info, MB2_TAG_ACPI_OLD);
+    }
+
+    if (tag != 0) {
+        /* the payload is the structure itself, in the loader's low block, which the boot
+         * tables map identically: the address is the physical address */
+        rsdp = (uint64_t)(uintptr_t)((const uint8_t *)tag + sizeof(mb2_tag_t));
+
+        if (rsdp >= ACPI_PHYS_LIMIT) {
+            /* a block the direct map cannot reach would fault on the first read, where
+             * this contract promises a status */
+            return GEO_E_INVAL;
+        }
+    } else {
+        rsdp = acpi_find_rsdp();
+    }
+
+    if (rsdp == 0) {
+        return GEO_OK;
+    }
+
+    geos_status_t status = acpi_parse_rsdp(rsdp);
+    if (status != GEO_OK) {
+        return status;
+    }
+
+    g_acpi_rsdp_phys = rsdp;
+
+    /* pass one: the I/O unit. Both passes publish the local unit's address as a side
+     * effect of walking, which lapic_init reads afterwards. */
+    madt_ioapic_pick_t pick = { 0, 0, 0 };
+    acpi_madt_foreach(madt_pick_ioapic, &pick);
+
+    /* The I/O unit's window is not a table and the table limit does not apply to it: a real
+     * machine puts it at 0xFEC00000, above the gigabyte the tables live under, and ioapic_init
+     * reaches it through the direct map's huge pages which cover the whole low four gibibytes.
+     * Zero is the only address that cannot be right. */
+    if (pick.found != 0U && pick.mmio != 0U) {
+        ioapic_init(pick.mmio, pick.gsi_base);
+        g_acpi_ioapic_window = pick.mmio;
+
+        /* pass two: the ISA overrides, which are what a real machine disagrees with the
+         * identity map about. A machine without any is a machine where the identity map
+         * is already right. */
+        madt_iso_count_t count = { 0 };
+        acpi_madt_foreach(madt_apply_iso, &count);
+    }
+
+    return GEO_OK;
 }

@@ -3614,3 +3614,97 @@ serial port cannot do.
 
 Both the tests and the image are green: `tests/unit_test.sh F-165` (10 checks), `F-166` (10 checks),
 `F-167` (4 checks), `F-159` and `F-160` still pass, the default image still builds, `total cr: 0`.
+
+### The boot sequence, filled -- F-168 †, F-169 †, F-170 †, and the console wired in
+
+`kernel_main` has been a walk over a table of eight null pointers since F-014: the sequence, its
+order and its status contract were in place, and every slot stopped the boot on the honest
+`GEO_E_NOSYS`. This batch fills them, which is the moment the default image stops being a demo
+and becomes a kernel: after it, `build/geos.iso` boots the whole sequence by itself, in QEMU and
+on a machine with a USB stick.
+
+**The three units the table needed.**
+
+**F-168 `mb2_relocate`.** Copies the block GRUB2 leaves into kernel memory. The reason is the
+memory map: the block sits in a few kilobytes of low memory that the map itself calls available,
+so the frame it occupies is a frame the PMM is entitled to hand out, and every tag pointer into
+it would then point at somebody's page tables. Copying once, before anything allocates, is
+cheaper than reserving a range whose length and alignment the loader chose. The walk is the
+validation: every tag eight byte aligned and at least its own header, an end tag reached, and the
+padded end tag landing exactly on the size the header claimed -- a block that closes on neither is
+refused whole, because a half trusted list is a list whose neighbours are unknown. The four
+refusals are GEO_E_INVAL for a block shorter than its header, for a walk that finds no end tag,
+for a tag of size zero (a walk that cannot advance), and GEO_E_NOMEM for a block larger than the
+256 KiB copy buffer -- which is a loader telling the kernel more than the kernel promised to hear.
+
+**F-169 `mb2_find_tag`.** One tag out of a block, after the block has been proved to close. It
+exists because two units need it -- the memory map walk in the PMM has its own loop, and the ACPI
+step needs a tag and nothing more -- and a second copy of the loop is a second place where a
+length can be read past the end. Asking for the end tag answers null: a caller asking for the end
+of the list is a caller with nothing to do.
+
+**F-170 `acpi_init`.** The fifth step, formerly a null slot: the root pointer arrives as a
+multiboot2 tag (15 for revision 2 and up, 14 for the older one) whose payload *is* the thirty-six
+byte structure, in the loader's low block, which the boot tables map identically -- so the
+payload's address is also its physical address, which is what `acpi.c` reads through the direct
+map. When neither tag is present the firmware's own windows are scanned instead. Then the MADT is
+walked twice, and the order is the point: once for the first I/O unit, because `ioapic_init` has
+to exist before an override can be written to one of its redirection entries, and once for the ISA
+overrides, which are exactly the pins a real machine disagrees with the identity map about. The
+local unit needs no call: its address is published by `acpi_madt_foreach` and `lapic_init` reads it
+from there. A machine with no ACPI is GEO_OK: one CPU and an identity IRQ map is what the kernel
+already assumes before this step runs, so there is nothing to report as a failure.
+
+**The console slot, and why it is ninth in the table and sixth in the order.** The screen cannot
+be adopted before the VMM -- `fb_probe` maps device memory and there are no tables to map into
+before that -- and it should be adopted before ACPI, so that every later stage's failure is visible
+on a machine with no serial port. So the table has nine steps and `KERNEL_BOOT_STEP_COUNT` is nine:
+eight from EF-01, unchanged and in its order, and `console_init` between `vmm_init` and
+`acpi_init`, marked as added during development with F-165 †. A machine whose loader was not asked
+for a video mode has no framebuffer tag, and that is not a failure of the boot: the step says so on
+the serial port and returns GEO_OK, and `console_write` reports the missing console to whoever asks.
+
+**What the boot now says, on both channels.** Each stage prints its name as it starts, and the two
+channels are the two reasons: the serial port for a developer, the screen for the machine without
+one. `boot_stop` prints the stage's name on both and the status on the serial port -- a machine that
+stops at a named stage is a machine someone can diagnose, and an unnamed stop is a reboot nobody can
+fix. The numbers (`steps`, `rsdp`, `ioapic`, `lapic`) stay on the serial port, because the console
+has no formatter and does not need one.
+
+**Evidence, default image, QEMU q35, GRUB2.** The serial trace of `build/geos.iso`: nine stage
+lines in the boot order, then `GEOS boot complete`, `steps 0x9`, `rsdp 0x705b8`,
+`ioapic 0xfec00000`, `lapic 0xfee00000`. The machine's own tables, not constants: the root pointer
+found in the loader's block, the I/O unit at the address the MADT names, the local unit at the one
+it publishes. The build with `BOOT_SCREEN=1` asks GRUB2 for 1024x768x32 and runs the same sequence;
+a screendump taken through the monitor shows `GEOS console ready on the framebuffer`, the last
+three stage names, and `GEOS boot complete` on a real framebuffer. That image is the one to write to
+a USB stick.
+
+**One thing the demo taught that the source could not.** `acpi_init` first refused the I/O unit
+because its window is at 0xFEC00000, above the gigabyte the *tables* live under, and the guard the
+file uses for table addresses was applied to a device address. A device window is not a table: the
+direct map's huge pages cover the low four gibibytes, and the only address that cannot be right is
+zero. The boot printed `ioapic 0x0` and that single line was the whole bug.
+
+**The tests.** `F-168` (7 checks), `F-169` (4), `F-170` (7) -- the last two through demos that build
+a block tag by tag (`MB2_DEMO`) and that run the ACPI step against the real tables (`ACPI_INIT_DEMO`,
+where `entries 0x18` is twenty-four redirection entries read back out of the chip, which is the proof
+that the window is the chip's and not a page that answered write and forgot). `F-014` was rewritten
+for the new frontier: it now asserts the walk reaches the end (`at 9`, status `0`, no name
+published), reads the stage order off the serial trace, and builds the default image itself instead
+of trusting whatever iso happened to be in `build/`. That last part was not pedantry: the file had
+been reading a three day old iso, and the test passed against an image the tree no longer produced.
+
+Also fixed while there, and this one was not mine: the harness computed every address it gave the
+QEMU monitor with shell arithmetic, and bash 5.2 saturates a literal that does not fit in a signed
+64-bit integer. Every symbol address in this kernel is higher half, so `$((0x$sym))` came back as
+`0x7fffffffffffffff` and the monitor answered `Cannot access memory` -- which the tests read as a
+missing magic value, i.e. as a failing unit. Fifty-two monitor reads and nine disassembly windows
+now hand the address over as a string or add to it through `hexadd` / `hexdiff`, which do the
+arithmetic in Python where sixty-four bits stay sixty-four bits. `F-021`, `F-022` and `F-025` were
+failing for exactly that reason and pass now; every other unit that reads a symbol through the
+monitor was reading the same wrong address and would have failed the same way the moment it was
+run.
+
+Green: `F-014` (6 checks), `F-021`, `F-022`, `F-025`, `F-036`, `F-040`, `F-045`, `F-093`, `F-159`,
+`F-160`, `F-165` to `F-167`, `F-168` to `F-170`; `total cr: 0`.

@@ -46,6 +46,11 @@ CFLAGS   += $(if $(LIFECYCLE_DEMO),-DLIFECYCLE_DEMO)
 CFLAGS   += $(if $(SYSUNIT_DEMO),-DSYSUNIT_DEMO)
 CFLAGS   += $(if $(FB_DEMO),-DFB_DEMO)
 CFLAGS   += $(if $(CONSOLE_DEMO),-DCONSOLE_DEMO)
+# the real boot sequence with the screen on and no demo behind it: the image to write to a
+# USB stick, where the console is the only channel there is
+CFLAGS   += $(if $(BOOT_SCREEN),-DBOOT_SCREEN)
+CFLAGS   += $(if $(MB2_DEMO),-DMB2_DEMO)
+CFLAGS   += $(if $(ACPI_INIT_DEMO),-DACPI_INIT_DEMO)
 CXXFLAGS := -O2 -std=c++20 -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-stack-protector -fno-pic -fno-pie \
             -mno-red-zone -mcmodel=kernel -Wa,--noexecstack \
@@ -157,6 +162,9 @@ ASFLAGS  += $(if $(LIFECYCLE_DEMO),-DLIFECYCLE_DEMO)
 ASFLAGS  += $(if $(SYSUNIT_DEMO),-DSYSUNIT_DEMO)
 ASFLAGS  += $(if $(FB_DEMO),-DFB_DEMO)
 ASFLAGS  += $(if $(CONSOLE_DEMO),-DCONSOLE_DEMO)
+ASFLAGS  += $(if $(BOOT_SCREEN),-DBOOT_SCREEN)
+ASFLAGS  += $(if $(MB2_DEMO),-DMB2_DEMO)
+ASFLAGS  += $(if $(ACPI_INIT_DEMO),-DACPI_INIT_DEMO)
 LDFLAGS  := -n -T boot/linker.ld
 
 # recursive wildcard, module trees are read as they are, no list to maintain

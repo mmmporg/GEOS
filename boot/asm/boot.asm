@@ -31,6 +31,9 @@ mb2_header_start:
 %ifdef CONSOLE_DEMO
 %define FB_MODE_REQUEST
 %endif
+%ifdef BOOT_SCREEN
+%define FB_MODE_REQUEST
+%endif
 %ifdef FB_MODE_REQUEST
 ; Optional header tag type 5, the framebuffer request: 1024x768 at 32 bits. Without it GRUB2
 ; never enters a graphics mode and never emits tag type 8, so the framebuffer unit would have

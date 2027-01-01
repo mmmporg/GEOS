@@ -134,6 +134,9 @@ State of the repository, updated at the end of every unit (AR-10, PD-09).
 | F-165 † | `console_init` | `kernel/drivers/gpu/console.c` | `tests/unit_test.sh F-165` (10 checks) | green (added during development, not in v1.0) |
 | F-166 † | `console_putc` | `kernel/drivers/gpu/console.c` | `tests/unit_test.sh F-166` (10 checks) | green (added during development, not in v1.0) |
 | F-167 † | `console_write` | `kernel/drivers/gpu/console.c` | `tests/unit_test.sh F-167` (4 checks) | green (added during development, not in v1.0) |
+| F-168 † | `mb2_relocate` | `kernel/mm/multiboot2.c` | `tests/unit_test.sh F-168` (7 checks) | green (added during development, not in v1.0) |
+| F-169 † | `mb2_find_tag` | `kernel/mm/multiboot2.c` | `tests/unit_test.sh F-169` (4 checks) | green (added during development, not in v1.0) |
+| F-170 † | `acpi_init` | `kernel/drivers/io/acpi.c` | `tests/unit_test.sh F-170` (7 checks) | green (added during development, not in v1.0) |
 
 ## Working environment
 

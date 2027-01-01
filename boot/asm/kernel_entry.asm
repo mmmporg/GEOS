@@ -254,6 +254,14 @@ extern demo_fb_run
 extern demo_console_run
 %endif
 
+%ifdef MB2_DEMO
+extern demo_mb2_run
+%endif
+
+%ifdef ACPI_INIT_DEMO
+extern demo_acpi_init_run
+%endif
+
 section .text
 kernel_entry:
     ; reached by long_mode_entry already in the higher half, RDI holds the
@@ -616,6 +624,16 @@ extern demo_sys_unit_run
     ; test build only: the same screen given to the text console, one glyph read back pixel by
     ; pixel, the wrap at the edge, the scroll at the bottom, and the three refusals
     call demo_console_run
+%endif
+%ifdef MB2_DEMO
+    ; test build only: a block built tag by tag, copied, asked for its tags, and the four
+    ; blocks that must be refused whole
+    call demo_mb2_run
+%endif
+%ifdef ACPI_INIT_DEMO
+    ; test build only: the ACPI step on the real tables, the local unit it publishes, and the
+    ; I/O unit read back out of the chip
+    call demo_acpi_init_run
 %endif
     mov rdi, rbx
     call kernel_main

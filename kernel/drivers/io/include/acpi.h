@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 
+#include "multiboot2.h"
 #include "status.h"
 
 /* The root pointer. Thirty-six bytes: the twenty of revision 1, then the length,
@@ -158,5 +159,39 @@ void acpi_madt_foreach(acpi_entry_cb_t cb, void *user);
 
 /* The local unit address the MADT names, or zero. */
 uint32_t acpi_madt_lapic_addr(void);
+
+/* F-170 †.
+ *
+ * The boot sequence's fifth step: adopt the firmware's tables from the block the boot
+ * loader handed over, then configure the two interrupt units the MADT describes.
+ *
+ * The root pointer arrives as a multiboot2 tag (type 15 for revision 2 and up, 14 for
+ * the older one) whose payload *is* the thirty-six byte structure, sitting in the low
+ * block GRUB allocated. That block is identity mapped at boot, so the payload's address
+ * is also its physical address -- which is what this file reads through. When neither
+ * tag is present the firmware's own windows are scanned instead (acpi_find_rsdp), which
+ * is the case for a loader that was not asked for ACPI tags.
+ *
+ * Then the MADT is walked twice: once for the first I/O unit, because ioapic_init has to
+ * exist before any override can be applied to it, and once for the ISA overrides, which
+ * are exactly the pins a real machine disagrees with the identity map about. The local
+ * unit needs no call: its address is published by acpi_madt_foreach, and lapic_init
+ * reads it from there.
+ *
+ * GEO_OK with nothing adopted is a machine with no ACPI: one CPU and an identity IRQ
+ * map, which is what the kernel assumes before this step runs, so there is nothing to
+ * report as a failure.
+ *
+ * Refused with GEO_E_INVAL: a null block, or a root pointer that the direct map cannot
+ * reach (a kernel pointer handed in by mistake reads as a non canonical address and
+ * would fault where this contract promises a status). Any refusal of the root pointer's
+ * own checksum or of the root table is propagated as it comes. */
+geos_status_t acpi_init(mb2_info_t *info);
+
+/* What the step adopted, for the boot trace: the root pointer's physical address, and
+ * the first I/O unit's window. Zero means "not found", which is an answer and not an
+ * error -- see acpi_init. */
+uint64_t acpi_rsdp_phys(void);
+uint32_t acpi_ioapic_window(void);
 
 #endif /* GEOS_DRIVERS_IO_ACPI_H */

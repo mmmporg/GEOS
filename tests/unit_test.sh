@@ -247,17 +247,17 @@ unit_f003() {
     # one dump per entry of interest, in a fixed order, parsed by position
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$pml4))
-        printf 'x /1xg 0x%x\n' $((0x$pml4 + 256 * 8))
-        printf 'x /1xg 0x%x\n' $((0x$pml4 + 511 * 8))
-        printf 'x /1xg 0x%x\n' $((0x$pdpt_i))
-        printf 'x /1xg 0x%x\n' $((0x$pdpt_d))
-        printf 'x /1xg 0x%x\n' $((0x$pdpt_k + 510 * 8))
-        printf 'x /1xg 0x%x\n' $((0x$pd_i))
-        printf 'x /1xg 0x%x\n' $((0x$pd_i + 8))
-        printf 'x /1xg 0x%x\n' $((0x$pd_i + 511 * 8))
-        printf 'x /1xg 0x%x\n' $((0x$pd_d))
-        printf 'x /1xg 0x%x\n' $((0x$pd_k))
+        printf 'x /1xg 0x%s\n' "$pml4"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pml4" $((256 * 8)))"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pml4" $((511 * 8)))"
+        printf 'x /1xg 0x%s\n' "$pdpt_i"
+        printf 'x /1xg 0x%s\n' "$pdpt_d"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pdpt_k" $((510 * 8)))"
+        printf 'x /1xg 0x%s\n' "$pd_i"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pd_i" 8)"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pd_i" $((511 * 8)))"
+        printf 'x /1xg 0x%s\n' "$pd_d"
+        printf 'x /1xg 0x%s\n' "$pd_k"
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -418,8 +418,8 @@ unit_f005() {
         sleep 8
         printf 'info registers\n'
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$sym + 8))
-        printf 'x /1xg 0x%x\n' $((0x$sym + 32))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym" 8)"
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym" 32)"
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -509,7 +509,7 @@ unit_f006() {
         sleep 8
         printf 'info registers\n'
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$sym_info))
+        printf 'x /1xg 0x%s\n' "$sym_info"
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -534,7 +534,7 @@ unit_f006() {
     local top6 rsp6 delta
     top6=$(printf '%s' "$top" | sed 's/.*\(......\)$/\1/')
     rsp6=$(printf '%s' "$rsp" | sed 's/.*\(......\)$/\1/')
-    delta=$((0x$top6 - 0x$rsp6))
+    delta=$(hexdiff "$top6" "$rsp6")
 
     case "$rsp" in
         ffffffff*) rsp_high=1 ;;
@@ -638,7 +638,7 @@ unit_f007() {
         sleep 8
         printf 'info registers\n'
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$sym))
+        printf 'x /1xg 0x%s\n' "$sym"
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -702,7 +702,7 @@ unit_f008() {
         sleep 8
         printf 'info registers\n'
         sleep 1
-        printf 'x /2xg 0x%x\n' $((0x$sym + 96))
+        printf 'x /2xg 0x%s\n' "$(hexadd "$sym" 96)"
         sleep 1
         printf 'quit\n'
     } | timeout 20 "$QEMU" \
@@ -772,7 +772,7 @@ unit_f009() {
     # the pushes must be SS, RSP, RFLAGS, CS, RIP and nothing else can sit between
     # the swapgs and the iretq: a stray pop or call there would move the frame
     local dis
-    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(printf '%x' $((0x$sym + 0x60))) "$ELF" 2>/dev/null \
+    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(hexadd "$sym" 0x60) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
 
     local ss push_rsi rflags cs push_rdi swap iret
@@ -843,7 +843,7 @@ unit_f010() {
     local dis
     # bounded by the next symbol label, not by a byte count: the window used to
     # spill into the function that follows and pick up its pushes
-    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(printf '%x' $((0x$sym + 0x200))) "$ELF" 2>/dev/null \
+    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(hexadd "$sym" 0x200) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+ </ { if (seen) exit; seen = 1 }
                /^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
 
@@ -894,7 +894,7 @@ unit_f010() {
         sleep 8
         printf 'x /1xg 0x10000f00\n'
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$local_sym + 8))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$local_sym" 8)"
         sleep 1
         printf 'quit\n'
     } | timeout 25 "$QEMU" \
@@ -940,7 +940,7 @@ unit_f011() {
     fi
 
     local dis
-    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(printf '%x' $((0x$sym + 0xc0))) "$ELF" 2>/dev/null \
+    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(hexadd "$sym" 0xc0) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
 
     # eight stores to prev and eight loads from next, at the offsets the header
@@ -985,13 +985,13 @@ unit_f011() {
 
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$a1))
+        printf 'x /1xg 0x%s\n' "$a1"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$b1))
+        printf 'x /1xg 0x%s\n' "$b1"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$a2))
+        printf 'x /1xg 0x%s\n' "$a2"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
         printf 'quit\n'
     } | timeout 25 "$QEMU" \
@@ -1042,9 +1042,9 @@ unit_f012() {
     fi
 
     local dr dw
-    dr=$(objdump -d --start-address=0x$rd --stop-address=0x$(printf '%x' $((0x$rd + 0x10))) "$ELF" 2>/dev/null \
+    dr=$(objdump -d --start-address=0x$rd --stop-address=0x$(hexadd "$rd" 0x10) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
-    dw=$(objdump -d --start-address=0x$wr --stop-address=0x$(printf '%x' $((0x$wr + 0x10))) "$ELF" 2>/dev/null \
+    dw=$(objdump -d --start-address=0x$wr --stop-address=0x$(hexadd "$wr" 0x10) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
 
     if printf '%s' "$dr" | grep -q 'mov *%cr3,%rax' && printf '%s' "$dw" | grep -q 'mov *%rdi,%cr3'; then
@@ -1084,13 +1084,13 @@ unit_f012() {
         sleep 8
         printf 'info registers\n'
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$before))
+        printf 'x /1xg 0x%s\n' "$before"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$tagged))
+        printf 'x /1xg 0x%s\n' "$tagged"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$restored))
+        printf 'x /1xg 0x%s\n' "$restored"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
         printf 'quit\n'
     } | timeout 25 "$QEMU" \
@@ -1143,7 +1143,7 @@ unit_f013() {
     fi
 
     local dis
-    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(printf '%x' $((0x$sym + 0x100))) "$ELF" 2>/dev/null \
+    dis=$(objdump -d --start-address=0x$sym --stop-address=0x$(hexadd "$sym" 0x100) "$ELF" 2>/dev/null \
         | awk '/^[0-9a-f]+:/ { for (i = 3; i <= NF; i++) printf "%s ", $i; printf "\n" }')
 
     local pcide invpcid cpuid reload
@@ -1181,15 +1181,15 @@ unit_f013() {
 
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$stale))
+        printf 'x /1xg 0x%s\n' "$stale"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$pre))
+        printf 'x /1xg 0x%s\n' "$pre"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$post))
+        printf 'x /1xg 0x%s\n' "$post"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$restored))
+        printf 'x /1xg 0x%s\n' "$restored"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
         printf 'quit\n'
     } | timeout 25 "$QEMU" \
@@ -1231,13 +1231,14 @@ unit_f014() {
         return
     fi
 
-    # The eight steps exist as name strings in .rodata, and their offsets must
-    # increase in the order of the boot sequence: that is EF-01's order, checked
-    # on the emitted image rather than on the source.
+    # The nine steps exist as name strings in .rodata, and their offsets must
+    # increase in the order of the boot sequence: that is EF-01's order plus the console
+    # slot added during development (F-165 †), checked on the emitted image rather than on
+    # the source.
     local ro
     ro=$(readelf -p .rodata "$ELF" 2>/dev/null)
     local prev=0 in_order=1 missing=""
-    for step_name in mb2_relocate gdt_tss_init idt_init pmm_init vmm_init acpi_init lapic_init syscall_init; do
+    for step_name in mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init; do
         local off
         off=$(printf '%s\n' "$ro" | awk -v n="$step_name" '$3 == n { o = $2; gsub(/[^0-9a-fA-F]/, "", o); print o; exit }')
         if [ -z "$off" ]; then
@@ -1254,7 +1255,7 @@ unit_f014() {
     if [ -n "$missing" ]; then
         fail "F-014 step name(s) absent from .rodata:$missing"
     elif [ "$in_order" -eq 1 ]; then
-        pass "F-014 the eight steps are named and laid out in the boot order"
+        pass "F-014 the nine steps are named and laid out in the boot order"
     else
         fail "F-014 step names are not in the boot order"
     fi
@@ -1272,17 +1273,24 @@ unit_f014() {
     local out="$BUILD/qemu_f014.log"
     rm -f "$out"
 
+    # the image this test boots is the default one, so it is built here rather than assumed:
+    # a stale iso under build/ is an image this test would be describing instead of the tree
+    if ! make BUILD="$BUILD" iso > "$BUILD/f014_build.log" 2>&1; then
+        fail "F-014 the default image did not build, see $BUILD/f014_build.log"
+        return
+    fi
+
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$sym_table))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym_table" 0)"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$sym_table + 8))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym_table" 8)"
         sleep 1
-        printf 'x /1xw 0x%x\n' $((0x$sym_at))
+        printf 'x /1xw 0x%s\n' "$(hexadd "$sym_at" 0)"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$sym_name))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$sym_name" 0)"
         sleep 1
-        printf 'x /1xw 0x%x\n' $((0x$sym_status))
+        printf 'x /1xw 0x%s\n' "$(hexadd "$sym_status" 0)"
         sleep 1
         printf 'info registers\n'
         sleep 1
@@ -1304,11 +1312,11 @@ unit_f014() {
     vname=$(printf '%s\n' "$dump" | sed -n 4p)
     vstatus=$(printf '%s\n' "$dump" | sed -n 5p)
 
-    # The tree's frontier today: the first slot has no unit behind it, so the
-    # sequence stops there with GEO_E_NOSYS and the name of that step published.
-    if [ "$tfn" = "0000000000000000" ] && [ "$vat" = "00000000" ] \
-        && [ "$vstatus" = "fffffff6" ] && [ -n "$tname" ] && [ "$vname" = "$tname" ]; then
-        pass "F-014 kernel_main stopped on step 0 with GEO_E_NOSYS and named it"
+    # The tree's frontier today: every slot of the sequence has a unit behind it, so the walk
+    # runs to the end, nothing fails, and no step name is published because no step stopped.
+    if [ "$vat" = "00000009" ] && [ "$vstatus" = "00000000" ] && [ "$vname" = "0000000000000000" ] \
+        && [ "$tfn" != "0000000000000000" ]; then
+        pass "F-014 the sequence ran to the end: nine steps, no failure, no name published"
     else
         fail "F-014 wrong frontier: fn=$tfn at=$vat status=$vstatus name=$vname table=$tname"
     fi
@@ -1319,44 +1327,27 @@ unit_f014() {
         fail "F-014 unexpected number of monitor dumps"
     fi
 
-    local base
-    base=$(printf '%s\n' "$vname" | sed 's/^0*//')
-    if [ -z "$base" ]; then
-        fail "F-014 step name pointer is null"
-        return
+    # and the same walk, on the channel a developer reads: one line per stage, then the end.
+    local trace="$BUILD/qemu_f014_trace.log"
+    rm -f "$trace"
+    timeout 25 "$QEMU" -machine q35 -m 512M -cdrom "$BUILD/geos.iso" -boot d \
+        -display none -serial file:"$trace" -no-reboot > /dev/null 2>&1 || true
+
+    local stages
+    stages=$(grep -c '^\[boot\] ' "$trace" 2>/dev/null || echo 0)
+    if [ "$stages" = "9" ] && grep -q '^GEOS boot complete' "$trace"; then
+        pass "F-014 the serial trace names all nine stages and reaches the end"
+    else
+        fail "F-014 serial trace has $stages stage lines and no completion"
     fi
 
-    local out2="$BUILD/qemu_f014_name.log"
-    rm -f "$out2"
-
-    {
-        sleep 8
-        printf 'x /1xg 0x%s\n' "$base"
-        sleep 1
-        printf 'x /1xw 0x%x\n' $((0x$base + 8))
-        sleep 1
-        printf 'x /1xb 0x%x\n' $((0x$base + 12))
-        sleep 1
-        printf 'quit\n'
-    } | timeout 20 "$QEMU" \
-        -machine q35 -m 512M -cdrom "$BUILD/geos.iso" -boot d \
-        -display none -monitor stdio -serial none -no-reboot \
-        > "$out2" 2>&1
-
-    tr -d '\r' < "$out2" > "$out2.clean"
-
-    local w0 w1 w2
-    w0=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 1p)
-    w1=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 2p)
-    w2=$(awk '/^[0-9a-f]+: / { v = $2; sub(/^0x/, "", v); print v }' "$out2.clean" | sed -n 3p)
-
-    # "mb2_relo", then "cate", then the terminator: the literals are packed with
-    # no padding, so the published pointer really names the first step of the
-    # sequence and not just some string of .rodata
-    if [ "$w0" = "6f6c65725f32626d" ] && [ "$w1" = "65746163" ] && [ "$w2" = "00" ]; then
-        pass "F-014 the published step name reads mb2_relocate"
+    # the sequence's own order, read off that trace rather than off the source
+    local order
+    order=$(tr -d '\r' < "$trace" | grep '^\[boot\] ' | sed 's/^\[boot\] //' | tr '\n' ' ')
+    if [ "$order" = "mb2_relocate gdt_tss_init idt_init pmm_init vmm_init console_init acpi_init lapic_init syscall_init " ]; then
+        pass "F-014 the stages ran in the boot sequence's order"
     else
-        fail "F-014 step name content wrong: 0x$w0 0x$w1 0x$w2"
+        fail "F-014 stage order wrong: $order"
     fi
 
     local hlt cs
@@ -1389,7 +1380,7 @@ unit_f015() {
     # failure in step 0 has to be printable by F-016 and F-038
     local km
     km=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
-    if objdump -d --start-address=0x$km --stop-address=0x$(printf '%x' $((0x$km + 0x100))) "$ELF" 2>/dev/null \
+    if objdump -d --start-address=0x$km --stop-address=0x$(hexadd "$km" 0x100) "$ELF" 2>/dev/null \
         | grep -q '<serial_init>'; then
         pass "F-015 kernel_main opens the trace channel before the boot sequence"
     else
@@ -1419,9 +1410,9 @@ unit_f015() {
     # -serial null and only its backend is discarded
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
-        printf 'x /1xg 0x%x\n' $((0x$serial))
+        printf 'x /1xg 0x%s\n' "$serial"
         sleep 1
         printf 'i /1xb 0x3fb\n'
         sleep 1
@@ -1549,7 +1540,7 @@ unit_f016() {
     # so that the file is flushed
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
         printf 'quit\n'
     } | timeout 30 "$QEMU" \
@@ -1610,7 +1601,7 @@ unit_f017() {
 
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$magic))
+        printf 'x /1xg 0x%s\n' "$magic"
         sleep 1
         printf 'quit\n'
     } | timeout 30 "$QEMU" \
@@ -1816,7 +1807,7 @@ unit_f019() {
 
     local km
     km=$(readelf -sW "$ELF" | awk '$8 == "kernel_main" { print $2; exit }')
-    if objdump -d --start-address=0x$km --stop-address=0x$(printf '%x' $((0x$km + 0x160))) "$ELF" 2>/dev/null \
+    if objdump -d --start-address=0x$km --stop-address=0x$(hexadd "$km" 0x160) "$ELF" 2>/dev/null \
         | grep -q '<cpu_local_init>'; then
         pass "F-019 kernel_main gives the CPU its block before the sequence"
     else
@@ -1847,7 +1838,7 @@ unit_f019() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 1
         done
         printf 'quit\n'
@@ -1928,7 +1919,7 @@ unit_f020() {
         return
     fi
 
-    if objdump -d --start-address=0x$c --stop-address=0x$(printf '%x' $((0x$c + 0x30))) "$ELF" 2>/dev/null \
+    if objdump -d --start-address=0x$c --stop-address=0x$(hexadd "$c" 0x30) "$ELF" 2>/dev/null \
         | grep -q '%gs:0x10'; then
         pass "F-020 cpu_current reads the block address out of GS at 0x10"
     else
@@ -1959,7 +1950,7 @@ unit_f020() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 1
         done
         printf 'quit\n'
@@ -2043,7 +2034,7 @@ unit_f021() {
     local dbase dend
     dbase=$(readelf -sW "$ELF" | awk '$8 == "gdt64" { print $2; exit }')
     dend=$(readelf -sW "$ELF" | awk '$8 == "gdt64_end" { print $2; exit }')
-    if [ $(( 0x$dend - 0x$dbase )) -eq 56 ]; then
+    if [ $(hexdiff "$dend" "$dbase") -eq 56 ]; then
         pass "F-021 gdt64 holds seven entries, the TSS descriptor taking two"
     else
         fail "F-021 gdt64 spans 0x$dbase to 0x$dend, expected 56 bytes"
@@ -2092,7 +2083,7 @@ unit_f021() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -2270,7 +2261,7 @@ unit_f022() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -2424,7 +2415,7 @@ unit_f023() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -2554,7 +2545,7 @@ unit_f024() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -2647,9 +2638,9 @@ unit_f024() {
     rm -f "$bout"
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$amagic))
+        printf 'x /1xg 0x%s\n' "$amagic"
         sleep 0.7
-        printf 'x /1xg 0x%x\n' $((0x$aline))
+        printf 'x /1xg 0x%s\n' "$aline"
         sleep 0.7
         printf 'quit\n'
     } | timeout 50 "$QEMU" \
@@ -2736,7 +2727,7 @@ unit_f025() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -2921,7 +2912,7 @@ unit_f026() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -3024,9 +3015,9 @@ unit_f026() {
     rm -f "$badout"
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$waddr))
+        printf 'x /1xg 0x%s\n' "$waddr"
         sleep 0.7
-        printf 'x /1xg 0x%x\n' $((0x$laddr))
+        printf 'x /1xg 0x%s\n' "$laddr"
         sleep 0.7
         printf 'quit\n'
     } | timeout 40 "$QEMU" \
@@ -3109,7 +3100,7 @@ unit_f027() {
     {
         sleep 8
         for a in $addrs; do
-            printf 'x /1xg 0x%x\n' $((0x$a))
+            printf 'x /1xg 0x%s\n' "$a"
             sleep 0.7
         done
         printf 'quit\n'
@@ -3607,11 +3598,11 @@ unit_f030() {
     local out="$BUILD/qemu_f030_tables.log"
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$pdpt_apic + 3 * 8))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$pdpt_apic" $((3 * 8)))"
         sleep 0.5
-        printf 'x /1xg 0x%x\n' $((0x$apic_pd + 503 * 8))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$apic_pd" $((503 * 8)))"
         sleep 0.5
-        printf 'x /1xg 0x%x\n' $((0x$apic_pt))
+        printf 'x /1xg 0x%s\n' "$apic_pt"
         sleep 0.5
         printf 'quit\n'
     } | timeout 40 "$QEMU" \
@@ -4143,9 +4134,9 @@ unit_f034() {
     local out="$BUILD/qemu_f034_tables.log"
     {
         sleep 8
-        printf 'x /1xg 0x%x\n' $((0x$io_pd + 502 * 8))
+        printf 'x /1xg 0x%s\n' "$(hexadd "$io_pd" $((502 * 8)))"
         sleep 0.5
-        printf 'x /1xg 0x%x\n' $((0x$io_pt))
+        printf 'x /1xg 0x%s\n' "$io_pt"
         sleep 0.5
         printf 'quit\n'
     } | timeout 40 "$QEMU" \
@@ -7618,6 +7609,18 @@ demo_run() {
     [ -s "$cap" ] || return 1
     tr -d '\r' < "$cap" > "$cap.clean"
     return 0
+}
+
+# Symbol addresses in this kernel are higher half, and shell arithmetic is 64-bit signed: the
+# shell turns 0xffffffff8013e040 into a negative number and then into an address that does not
+# exist. Adding through Python keeps all sixty-four bits, which is what the monitor needs.
+hexadd() {
+    python3 -c 'import sys; print("%x" % ((int(sys.argv[1], 16) + int(sys.argv[2])) & 0xFFFFFFFFFFFFFFFF))' "$1" "$2"
+}
+
+# and the same for a difference, which the alignment and size checks need
+hexdiff() {
+    python3 -c 'import sys; print((int(sys.argv[1], 16) - int(sys.argv[2], 16)) & 0xFFFFFFFFFFFFFFFF)' "$1" "$2"
 }
 
 # the NVMe variant needs a disk attached: the image alone finds no controller, and a
@@ -11513,6 +11516,185 @@ unit_f167() {
     fi
 }
 
+# F-168 mb2_relocate
+# The block GRUB leaves becomes the kernel's block: copied whole, and refused whole when it
+# does not close.
+unit_f168() {
+    require_tools
+
+    if grep -q 'geos_status_t mb2_relocate' "$ROOT/kernel/mm/include/multiboot2.h"; then
+        pass "F-168 mb2_relocate is published"
+    else
+        fail "F-168 mb2_relocate is not declared in multiboot2.h"
+    fi
+
+    # the copy is a static buffer, not the loader's memory: that is the whole unit
+    if grep -q 'g_mb2_copy\[MB2_MAX_BYTES\]' "$ROOT/kernel/mm/multiboot2.c"; then
+        pass "F-168 the copy lives in kernel memory, sized by the published ceiling"
+    else
+        fail "F-168 there is no kernel-side copy buffer"
+    fi
+
+    local dir=build/mb2_demo
+    if ! demo_build "$dir" MB2_DEMO=1; then
+        fail "F-168 the demo image did not build, see $BUILD/mb2_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f168.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-168 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g relocate)" = "0x0" ] && [ "$(g total)" = "$(g built)" ]; then
+        pass "F-168 a block that closes is copied, and the copy's size is the block's size"
+    else
+        fail "F-168 relocate $(g relocate) total $(g total) built $(g built)"
+    fi
+
+    if [ "$(g same)" = "0x1" ] && [ "$(g moved)" = "0x1" ]; then
+        pass "F-168 every byte came along, and the copy is not the original"
+    else
+        fail "F-168 same $(g same) moved $(g moved)"
+    fi
+
+    if [ "$(g short)" = "0xffffffffffffffff" ] && [ "$(g noend)" = "0xffffffffffffffff" ] \
+        && [ "$(g badsize)" = "0xffffffffffffffff" ]; then
+        pass "F-168 a short block, a block with no end tag and a zero sized tag are GEO_E_INVAL"
+    else
+        fail "F-168 short $(g short) noend $(g noend) badsize $(g badsize)"
+    fi
+
+    if [ "$(g over)" = "0xfffffffffffffffe" ]; then
+        pass "F-168 a block longer than the buffer is GEO_E_NOMEM, and says so"
+    else
+        fail "F-168 over $(g over)"
+    fi
+
+    if [ "$(g nullb)" = "0xffffffffffffffff" ] && [ "$(g nullout)" = "0xffffffffffffffff" ]; then
+        pass "F-168 a null block and a null out are GEO_E_INVAL"
+    else
+        fail "F-168 nullb $(g nullb) nullout $(g nullout)"
+    fi
+}
+
+# F-169 mb2_find_tag
+# One tag out of a block that is proved to close first.
+unit_f169() {
+    require_tools
+
+    if grep -q 'const mb2_tag_t \*mb2_find_tag' "$ROOT/kernel/mm/include/multiboot2.h"; then
+        pass "F-169 mb2_find_tag is published"
+    else
+        fail "F-169 mb2_find_tag is not declared in multiboot2.h"
+    fi
+
+    local dir=build/mb2_demo
+    if [ ! -f "$BUILD/ser_f169.txt.clean" ]; then
+        if ! demo_build "$dir" MB2_DEMO=1; then
+            fail "F-169 the demo image did not build, see $BUILD/mb2_demo_build.log"
+            return
+        fi
+        demo_run "$dir" "$BUILD/ser_f169.txt" '^clean ' || {
+            fail "F-169 the demo produced no serial output"
+            return
+        }
+    fi
+
+    local cap="$BUILD/ser_f169.txt"
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g mmap)" = "0x10" ]; then
+        pass "F-169 the memory map tag came back by its own size, sixteen bytes of header"
+    else
+        fail "F-169 mmap $(g mmap)"
+    fi
+
+    # the ACPI tag starts at 8 (header) + 16 (padded map tag) = 24, which is the offset the
+    # ACPI step adds its payload size to
+    if [ "$(g acpi)" = "0x18" ]; then
+        pass "F-169 the ACPI tag was found at the offset the padding puts it at"
+    else
+        fail "F-169 acpi $(g acpi)"
+    fi
+
+    if [ "$(g end)" = "0x1" ] && [ "$(g miss)" = "0x1" ]; then
+        pass "F-169 the end tag is never returned, and an absent type answers null"
+    else
+        fail "F-169 end $(g end) miss $(g miss)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-169 every key of the block demo agrees"
+    else
+        fail "F-169 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
+# F-170 acpi_init
+# The boot sequence's ACPI step, run against the real tables of the machine.
+unit_f170() {
+    require_tools
+
+    if grep -q 'geos_status_t acpi_init' "$ROOT/kernel/drivers/io/include/acpi.h"; then
+        pass "F-170 acpi_init is published"
+    else
+        fail "F-170 acpi_init is not declared in acpi.h"
+    fi
+
+    # the step is in the boot table, and the table is what runs the sequence
+    if grep -q '"acpi_init"' "$ROOT/kernel/kernel_main.c"; then
+        pass "F-170 the ACPI step is in the boot table"
+    else
+        fail "F-170 kernel_main has no ACPI step"
+    fi
+
+    local dir=build/acpid_demo
+    if ! demo_build "$dir" ACPI_INIT_DEMO=1; then
+        fail "F-170 the demo image did not build, see $BUILD/acpid_demo_build.log"
+        return
+    fi
+
+    local cap="$BUILD/ser_f170.txt"
+    demo_run "$dir" "$cap" '^clean ' || { fail "F-170 the demo produced no serial output"; return; }
+
+    g() { awk -v k="$1" '$1 == k { print $2; exit }' "$cap.clean"; }
+
+    if [ "$(g null)" = "0xffffffffffffffff" ]; then
+        pass "F-170 a null block is GEO_E_INVAL rather than a walk over address zero"
+    else
+        fail "F-170 null $(g null)"
+    fi
+
+    if [ "$(g init)" = "0x0" ] && [ "$(g rsdp)" != "0x0" ]; then
+        pass "F-170 the root pointer of the machine was found and its tables accepted"
+    else
+        fail "F-170 init $(g init) rsdp $(g rsdp)"
+    fi
+
+    # the local unit's address is what lapic_init reads afterwards, so a zero here is a
+    # machine whose local APIC would be configured from a constant
+    if [ "$(g lapic)" = "0xfee00000" ]; then
+        pass "F-170 the MADT named the local unit at 0xfee00000"
+    else
+        fail "F-170 lapic $(g lapic)"
+    fi
+
+    # the I/O unit's window comes from the MADT, and its identity and entry count come from
+    # the chip: a window that answered nothing would leave these at zero
+    if [ "$(g ioapic)" = "0xfec00000" ] && [ "$(g entries)" = "0x18" ]; then
+        pass "F-170 the I/O unit at 0xfec00000 answered with 24 redirection entries"
+    else
+        fail "F-170 ioapic $(g ioapic) entries $(g entries)"
+    fi
+
+    if [ "$(g clean)" = "0x1" ]; then
+        pass "F-170 every key of the ACPI step demo agrees"
+    else
+        fail "F-170 the demo reported fault: $(tail -n 3 "$cap.clean" | tr '\n' ' ')"
+    fi
+}
+
 case "${1:-all}" in
     F-001|f001) unit_f001 ;;
     F-002|f002) unit_f002 ;;
@@ -11602,6 +11784,9 @@ case "${1:-all}" in
     F-165|f165) unit_f165 ;;
     F-166|f166) unit_f166 ;;
     F-167|f167) unit_f167 ;;
+    F-168|f168) unit_f168 ;;
+    F-169|f169) unit_f169 ;;
+    F-170|f170) unit_f170 ;;
     F-094|f094) unit_f094 ;;
     F-095|f095) unit_f095 ;;
     F-096|f096) unit_f096 ;;
@@ -11629,7 +11814,7 @@ case "${1:-all}" in
     F-070|f070) unit_f070 ;;
     F-071|f071) unit_f071 ;;
     F-072|f072) unit_f072 ;;
-    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f159; unit_f160; unit_f165; unit_f166; unit_f167; unit_f153; unit_f154; unit_f155; unit_f156 ;;
+    all) unit_f001; unit_f002; unit_f003; unit_f004; unit_f005; unit_f006; unit_f007; unit_f008; unit_f009; unit_f010; unit_f011; unit_f012; unit_f013; unit_f014; unit_f015; unit_f016; unit_f017; unit_f018; unit_f019; unit_f020; unit_f021; unit_f022; unit_f023; unit_f024; unit_f025; unit_f026; unit_f027; unit_f028; unit_f029; unit_f030; unit_f031; unit_f032; unit_f033; unit_f034; unit_f035; unit_f036; unit_f037; unit_f038; unit_f039; unit_f040; unit_f041; unit_f042; unit_f043; unit_f044; unit_f045; unit_f046; unit_f047; unit_f048; unit_f049; unit_f050; unit_f051; unit_f052; unit_f053; unit_f054; unit_f055; unit_f056; unit_f057; unit_f058; unit_f059; unit_f060; unit_f061; unit_f062; unit_f063; unit_f064; unit_f065; unit_f066; unit_f067; unit_f068; unit_f069; unit_f070; unit_f071; unit_f072; unit_f073; unit_f074; unit_f075; unit_f076; unit_f077; unit_f078; unit_f079; unit_f080; unit_f081; unit_f082; unit_f083; unit_f084; unit_f085; unit_f086; unit_f087; unit_f088; unit_f091; unit_f093; unit_f094; unit_f095; unit_f096; unit_f097; unit_f098; unit_f099; unit_f100; unit_f101; unit_f102; unit_f103; unit_f104; unit_f105; unit_f106; unit_f107; unit_f108; unit_f109; unit_f159; unit_f160; unit_f165; unit_f166; unit_f167; unit_f168; unit_f169; unit_f170; unit_f153; unit_f154; unit_f155; unit_f156 ;;
     *) printf 'unknown unit: %s\n' "$1"; exit 2 ;;
 esac
 
